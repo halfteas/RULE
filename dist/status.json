@@ -1,5 +1,5 @@
 {
-  "built_at": "2026-12-25T06:47:59Z",
+  "built_at": "2026-12-25T12:58:24Z",
   "total": 44,
   "ok": 44,
   "fallback": 0,
@@ -35,19 +35,19 @@
       "lines": 31,
       "source": "custom/Direct_Custom.list",
       "fallback_index": 0,
-      "sha256_surge": "4817c058803136baf1ce035518bc3e214a0646fbe2cbb6ac168126ebae887fab",
-      "sha256_mihomo": "4817c058803136baf1ce035518bc3e214a0646fbe2cbb6ac168126ebae887fab",
+      "sha256_surge": "38a86fa312fafb72200aeeeb2622e67ece6b1261eddcb7286a980112c4710892",
+      "sha256_mihomo": "38a86fa312fafb72200aeeeb2622e67ece6b1261eddcb7286a980112c4710892",
       "errors": []
     },
     {
       "name": "Reject_Domain",
       "kind": "domainset",
       "status": "OK",
-      "lines": 152252,
+      "lines": 152332,
       "source": "https://ruleset.skk.moe/List/domainset/reject.conf",
       "fallback_index": 0,
-      "sha256_surge": "b5d5ccafd0806b20b7199f95cdea720a5a4a217ed51da6ee6859873a52b3cdef",
-      "sha256_mihomo": "86f1b1fc2223cd394b165dc68a9b4a7bd7f26e051a797278a65011765d76cf7d",
+      "sha256_surge": "d04a57b7aa20eb4ad410211963492e24380af11c6462e21c8527e94970131417",
+      "sha256_mihomo": "713a57c2556551e110f534c7e8db89d4e38611a87151954102673fd8da68bbd1",
       "errors": []
     },
     {
@@ -487,8 +487,8 @@
       "lines": 3862,
       "source": "https://ruleset.skk.moe/List/ip/china_ip.conf",
       "fallback_index": 0,
-      "sha256_surge": "1429d795613526e03b8f36f37b88867a6508df0b7b64918207c315929842dd3c",
-      "sha256_mihomo": "3380c5d7522af5e6bc87912e54b2034884153a16c93d7518bee8eebb424fc5c9",
+      "sha256_surge": "b3bcfe69c40c83b90555b70267ac6ee193aca12cd2c15e74923b53ed64383d27",
+      "sha256_mihomo": "b7c9aa35f157a6d56ecda966fe1034ffc50dd54a4754087a1dd5a6810907e24e",
       "errors": []
     }
   ]
