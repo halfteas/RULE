@@ -1,0 +1,6 @@
+# Google exclusive brand TLDs (.goog / .google) & first-party ASNs (excluding GCP AS396982)
+DOMAIN-SUFFIX,goog
+DOMAIN-SUFFIX,google
+IP-ASN,15169,no-resolve
+IP-ASN,36040,no-resolve
+IP-ASN,43515,no-resolve

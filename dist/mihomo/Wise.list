@@ -1,0 +1,5 @@
+# RuleHub: Wise (classical_non_ip)
+# Source: https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/wise.list
+# Lines: 2
+DOMAIN-SUFFIX,transferwise.com
+DOMAIN-SUFFIX,wise.com

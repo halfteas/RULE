@@ -1,0 +1,5 @@
+# Telegram official Fragment marketplace
+DOMAIN-SUFFIX,fragment.com
+DOMAIN-SUFFIX,telegram-cdn.org
+# Telegram third-party iOS client (Swiftgram)
+DOMAIN-SUFFIX,swiftgram.app

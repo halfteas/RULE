@@ -1,0 +1,22 @@
+# Meta core domains, Threads & official Meta ASNs (verified via ARIN RDAP)
+DOMAIN-SUFFIX,meta.ai
+DOMAIN-SUFFIX,metaaivm.com
+DOMAIN-SUFFIX,meta.com
+DOMAIN-SUFFIX,fbcdn.net
+DOMAIN-SUFFIX,fbsbx.com
+DOMAIN-SUFFIX,facebook.com
+DOMAIN-SUFFIX,threads.net
+DOMAIN-SUFFIX,threads.com
+DOMAIN-SUFFIX,messenger.com
+DOMAIN-SUFFIX,m.me
+DOMAIN-SUFFIX,messengerdevelopers.com
+DOMAIN-SUFFIX,oculus.com
+DOMAIN-SUFFIX,oculuscdn.com
+DOMAIN-SUFFIX,oculusvr.com
+DOMAIN-SUFFIX,atmeta.com
+DOMAIN-SUFFIX,fbmessenger.com
+DOMAIN-SUFFIX,facebookconnect.com
+DOMAIN-SUFFIX,metaaiusercontent.com
+DOMAIN-SUFFIX,llama.com
+IP-ASN,32934,no-resolve
+IP-ASN,54115,no-resolve

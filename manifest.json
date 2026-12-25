@@ -1,0 +1,515 @@
+{
+  "version": 2,
+  "description": "自控双端规则中枢（按母公司/集团独立隔离）：多源自动降级 + 空文件/暴跌熔断 + 全局剔除知乎 + Surge/Mihomo 同源构建",
+  "global_exclude_regex": [
+    "(?i)zhihu"
+  ],
+  "circuit_breaker": {
+    "min_lines": 1,
+    "max_drop_ratio": 0.5
+  },
+  "rules": [
+    {
+      "name": "Bybit",
+      "kind": "classical_non_ip",
+      "sources": [
+        "custom/Bybit.list"
+      ],
+      "audit_sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/bybit.list"
+      ]
+    },
+    {
+      "name": "RedotPay",
+      "kind": "classical_non_ip",
+      "sources": [
+        "custom/RedotPay.list"
+      ]
+    },
+    {
+      "name": "Direct_Custom",
+      "kind": "classical_non_ip",
+      "preserve_comments": true,
+      "sources": [
+        "custom/Direct_Custom.list"
+      ]
+    },
+    {
+      "name": "Reject_Domain",
+      "kind": "domainset",
+      "exclude_regex": [
+        "(?i)^\\+?\\.?(msedge\\.net|gvt2\\.com|sc-static\\.net|audio-ak-spotify-com\\.akamaized\\.net)$"
+      ],
+      "sources": [
+        "https://ruleset.skk.moe/List/domainset/reject.conf",
+        "https://ruleset-mirror.skk.moe/List/domainset/reject.conf",
+        "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/reject.txt",
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/category-ads-all.list"
+      ]
+    },
+    {
+      "name": "Reject_NonIP",
+      "kind": "classical_non_ip",
+      "sources": [
+        "https://ruleset.skk.moe/List/non_ip/reject.conf",
+        "https://ruleset-mirror.skk.moe/List/non_ip/reject.conf",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Reject.list",
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/category-ads-all.list"
+      ]
+    },
+    {
+      "name": "Reject_Drop",
+      "kind": "classical_non_ip",
+      "sources": [
+        "https://ruleset.skk.moe/List/non_ip/reject-drop.conf",
+        "https://ruleset-mirror.skk.moe/List/non_ip/reject-drop.conf"
+      ]
+    },
+    {
+      "name": "Reject_IP",
+      "kind": "ip",
+      "default_no_resolve": true,
+      "sources": [
+        "https://ruleset.skk.moe/List/ip/reject.conf",
+        "https://ruleset-mirror.skk.moe/List/ip/reject.conf"
+      ]
+    },
+    {
+      "name": "Talkatone_Reject",
+      "kind": "classical_non_ip",
+      "sources": [
+        "https://raw.githubusercontent.com/axinhouzilaoyue/myScript/main/rules/talkatoneAdBlock.list",
+        "custom/Talkatone_Reject_Fallback.list"
+      ]
+    },
+    {
+      "name": "Direct",
+      "kind": "classical_non_ip",
+      "allow_tld_suffix": true,
+      "sources": [
+        "https://ruleset.skk.moe/List/non_ip/direct.conf",
+        "https://ruleset-mirror.skk.moe/List/non_ip/direct.conf",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Direct.list",
+        "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/direct.txt"
+      ]
+    },
+    {
+      "name": "Duolingo",
+      "kind": "classical_non_ip",
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/duolingo.list",
+        "custom/Duolingo_Fallback.list"
+      ]
+    },
+    {
+      "name": "Meta",
+      "kind": "classical_non_ip",
+      "allow_ip_no_resolve": true,
+      "extra_local": [
+        "custom/Meta_Extra.list"
+      ],
+      "merge_groups": [
+        [
+          "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/facebook.list",
+          "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Facebook.list"
+        ],
+        [
+          "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/whatsapp.list",
+          "https://raw.githubusercontent.com/hoobnn/fly-rule/release/metacubex/geosite/surge/whatsapp.conf",
+          "custom/WhatsApp_Fallback.list"
+        ],
+        [
+          "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/instagram.list",
+          "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Instagram.list"
+        ]
+      ]
+    },
+    {
+      "name": "Google",
+      "kind": "classical_non_ip",
+      "allow_ip_no_resolve": true,
+      "allow_tld_suffix": true,
+      "extra_local": [
+        "custom/Google_Extra.list"
+      ],
+      "merge_groups": [
+        [
+          "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/google-gemini.list",
+          "https://raw.githubusercontent.com/hoobnn/fly-rule/release/metacubex/geosite/surge/google-gemini.conf",
+          "custom/Gemini_Fallback.list"
+        ],
+        [
+          "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/youtube.list",
+          "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/YouTube.list"
+        ],
+        [
+          "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/google.list",
+          "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Google.list"
+        ]
+      ]
+    },
+    {
+      "name": "X",
+      "kind": "classical_non_ip",
+      "allow_ip_no_resolve": true,
+      "extra_local": [
+        "custom/X_Extra.list"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/twitter.list",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Twitter.list"
+      ]
+    },
+    {
+      "name": "OpenAI",
+      "kind": "classical_non_ip",
+      "exclude_regex": [
+        "(?i)^DOMAIN,browser-intake-datadoghq\\.com$"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/openai.list",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/OpenAI.list"
+      ]
+    },
+    {
+      "name": "Anthropic",
+      "kind": "classical_non_ip",
+      "exclude_regex": [
+        "(?i)^DOMAIN,http-intake\\.logs\\.us5\\.datadoghq\\.com$"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/anthropic.list",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Claude.list",
+        "https://raw.githubusercontent.com/hoobnn/fly-rule/release/metacubex/geosite/surge/anthropic.conf"
+      ]
+    },
+    {
+      "name": "Cursor",
+      "kind": "classical_non_ip",
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/cursor.list"
+      ],
+      "extra_local": [
+        "custom/Cursor.list"
+      ]
+    },
+    {
+      "name": "Perplexity",
+      "kind": "classical_non_ip",
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/perplexity.list",
+        "custom/Perplexity.list"
+      ]
+    },
+    {
+      "name": "GitHub",
+      "kind": "classical_non_ip",
+      "allow_ip_no_resolve": true,
+      "extra_local": [
+        "custom/GitHub_Extra.list"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/github.list",
+        "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/GitHub/GitHub.list",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Github.list"
+      ]
+    },
+    {
+      "name": "Microsoft_CDN",
+      "kind": "classical_non_ip",
+      "sources": [
+        "https://ruleset.skk.moe/List/non_ip/microsoft_cdn.conf",
+        "https://ruleset-mirror.skk.moe/List/non_ip/microsoft_cdn.conf"
+      ]
+    },
+    {
+      "name": "Microsoft",
+      "kind": "classical_non_ip",
+      "document_domains": {
+        "url": "https://raw.githubusercontent.com/microsoft/vscode-docs/main/docs/setup/network.md",
+        "heading": "## Common hostnames",
+        "include": "(?:vscode\\.dev|vscode-[a-z0-9-]+\\.net|[a-z0-9-]+\\.vsassets\\.io|vsmarketplace[a-z0-9-]*\\.dev)",
+        "suffix": [
+          "vscode.dev"
+        ],
+        "anchors": [
+          "vscode.dev",
+          "vscode-cdn.net"
+        ],
+        "min": 6,
+        "max": 24
+      },
+      "consensus_domains": {
+        "sources": [
+          "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/microsoft.list",
+          "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Microsoft.list"
+        ],
+        "include": "vscode-[a-z0-9-]+\\.net",
+        "max": 12
+      },
+      "extra_local": [
+        "custom/Microsoft_Extra.list"
+      ],
+      "exclude_regex": [
+        "(?i)^DOMAIN-SUFFIX,(edgesuite\\.net|omniroot\\.com|public-trust\\.com)$"
+      ],
+      "sources": [
+        "https://ruleset.skk.moe/List/non_ip/microsoft.conf",
+        "https://ruleset-mirror.skk.moe/List/non_ip/microsoft.conf"
+      ]
+    },
+    {
+      "name": "Binance",
+      "kind": "classical_non_ip",
+      "extra_local": [
+        "custom/Binance_Extra.list"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/binance.list",
+        "https://raw.githubusercontent.com/hoobnn/fly-rule/release/metacubex/geosite/surge/binance.conf"
+      ]
+    },
+    {
+      "name": "OKX",
+      "kind": "classical_non_ip",
+      "extra_local": [
+        "custom/OKX_Extra.list"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/okx.list",
+        "https://raw.githubusercontent.com/hoobnn/fly-rule/release/metacubex/geosite/surge/okx.conf",
+        "custom/OKX_Fallback.list"
+      ]
+    },
+    {
+      "name": "Talkatone",
+      "kind": "classical_non_ip",
+      "allow_ip_no_resolve": true,
+      "exclude_regex": [
+        "(?i)^DOMAIN-SUFFIX,(crashlytics\\.com|tenor\\.com)$"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Talkatone.list",
+        "https://raw.githubusercontent.com/mottzz87/crules/main/rule/talkatone.list",
+        "custom/Talkatone_Fallback.list"
+      ]
+    },
+    {
+      "name": "Snap",
+      "kind": "classical_non_ip",
+      "extra_local": [
+        "custom/Snap_Extra.list"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/snap.list",
+        "https://raw.githubusercontent.com/hoobnn/fly-rule/release/metacubex/geosite/surge/snap.conf",
+        "custom/Snap_Fallback.list"
+      ]
+    },
+    {
+      "name": "Reddit",
+      "kind": "classical_non_ip",
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/reddit.list",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Reddit.list"
+      ]
+    },
+    {
+      "name": "Twitch",
+      "kind": "classical_non_ip",
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/twitch.list",
+        "https://raw.githubusercontent.com/hoobnn/fly-rule/release/metacubex/geosite/surge/twitch.conf",
+        "custom/Twitch_Fallback.list"
+      ]
+    },
+    {
+      "name": "TikTok",
+      "kind": "classical_non_ip",
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/tiktok.list",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/TikTok.list"
+      ]
+    },
+    {
+      "name": "Netflix",
+      "kind": "classical_non_ip",
+      "allow_ip_no_resolve": true,
+      "extra_local": [
+        "custom/Netflix_Extra.list"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/netflix.list",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Netflix.list"
+      ]
+    },
+    {
+      "name": "Disney",
+      "kind": "classical_non_ip",
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/disney.list",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Disney.list"
+      ]
+    },
+    {
+      "name": "Spotify",
+      "kind": "classical_non_ip",
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/spotify.list",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Spotify.list"
+      ]
+    },
+    {
+      "name": "Telegram_NonIP",
+      "kind": "classical_non_ip",
+      "extra_local": [
+        "custom/Telegram_Extra.list"
+      ],
+      "sources": [
+        "https://ruleset.skk.moe/List/non_ip/telegram.conf",
+        "https://ruleset-mirror.skk.moe/List/non_ip/telegram.conf",
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/telegram.list",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Telegram_NoIP.list"
+      ]
+    },
+    {
+      "name": "Telegram_IP",
+      "kind": "ip",
+      "default_no_resolve": true,
+      "sources": [
+        "https://ruleset.skk.moe/List/ip/telegram.conf",
+        "https://ruleset-mirror.skk.moe/List/ip/telegram.conf",
+        "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/telegramcidr.txt"
+      ]
+    },
+    {
+      "name": "Apple_CN",
+      "kind": "classical_non_ip",
+      "extra_local": [
+        "custom/Apple_CN_Extra.list"
+      ],
+      "sources": [
+        "https://ruleset.skk.moe/List/non_ip/apple_cn.conf",
+        "https://ruleset-mirror.skk.moe/List/non_ip/apple_cn.conf",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/AppleCN.list"
+      ]
+    },
+    {
+      "name": "Apple",
+      "kind": "classical_non_ip",
+      "sources": [
+        "https://ruleset.skk.moe/List/non_ip/apple_services.conf",
+        "https://ruleset-mirror.skk.moe/List/non_ip/apple_services.conf",
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/apple.list",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Apple.list"
+      ]
+    },
+    {
+      "name": "Bilibili",
+      "kind": "classical_non_ip",
+      "merge_groups": [
+        [
+          "https://ruleset.skk.moe/List/non_ip/stream_biliintl.conf",
+          "https://ruleset-mirror.skk.moe/List/non_ip/stream_biliintl.conf",
+          "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/biliintl.list"
+        ],
+        [
+          "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/bilibili.list",
+          "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Bilibili.list"
+        ]
+      ]
+    },
+    {
+      "name": "Steam",
+      "kind": "classical_non_ip",
+      "allow_ip_no_resolve": true,
+      "extra_local": [
+        "custom/Steam_Extra.list"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/steam.list",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Steam.list"
+      ]
+    },
+    {
+      "name": "PayPal",
+      "kind": "classical_non_ip",
+      "extra_local": [
+        "custom/PayPal_Extra.list"
+      ],
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/paypal.list",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/PayPal.list"
+      ]
+    },
+    {
+      "name": "Wise",
+      "kind": "classical_non_ip",
+      "sources": [
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/wise.list",
+        "custom/Wise_Fallback.list"
+      ]
+    },
+    {
+      "name": "Global",
+      "kind": "classical_non_ip",
+      "extra_local": [
+        "custom/Global_Extra.list"
+      ],
+      "sources": [
+        "https://ruleset.skk.moe/List/non_ip/global.conf",
+        "https://ruleset-mirror.skk.moe/List/non_ip/global.conf",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Proxy.list",
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/geolocation-!cn.list"
+      ]
+    },
+    {
+      "name": "LAN_NonIP",
+      "kind": "classical_non_ip",
+      "allow_tld_suffix": true,
+      "sources": [
+        "https://ruleset.skk.moe/List/non_ip/lan.conf",
+        "https://ruleset-mirror.skk.moe/List/non_ip/lan.conf",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/Lan.list"
+      ]
+    },
+    {
+      "name": "Domestic",
+      "kind": "classical_non_ip",
+      "sources": [
+        "https://ruleset.skk.moe/List/non_ip/domestic.conf",
+        "https://ruleset-mirror.skk.moe/List/non_ip/domestic.conf",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/ChinaDomain.list",
+        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/classical/cn.list"
+      ]
+    },
+    {
+      "name": "Domestic_CDN",
+      "kind": "classical_non_ip",
+      "sources": [
+        "https://ruleset.skk.moe/List/non_ip/domestic_cdn.conf",
+        "https://ruleset-mirror.skk.moe/List/non_ip/domestic_cdn.conf"
+      ]
+    },
+    {
+      "name": "Domestic_IP",
+      "kind": "ip",
+      "default_no_resolve": true,
+      "sources": [
+        "https://ruleset.skk.moe/List/ip/domestic.conf",
+        "https://ruleset-mirror.skk.moe/List/ip/domestic.conf"
+      ]
+    },
+    {
+      "name": "ChinaIP",
+      "kind": "ip",
+      "default_no_resolve": false,
+      "sources": [
+        "https://ruleset.skk.moe/List/ip/china_ip.conf",
+        "https://ruleset-mirror.skk.moe/List/ip/china_ip.conf",
+        "https://raw.githubusercontent.com/Loyalsoldier/surge-rules/release/cncidr.txt",
+        "https://raw.githubusercontent.com/Repcz/Tool/X/Surge/Rules/ChinaIP.list"
+      ]
+    }
+  ]
+}

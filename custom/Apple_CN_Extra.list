@@ -1,0 +1,7 @@
+# Apple China App Store / CDN direct
+DOMAIN-SUFFIX,mzstatic.com
+DOMAIN,swcdn.apple.com
+DOMAIN,iosapps.itunes.apple.com
+DOMAIN,updates.cdn-apple.com
+DOMAIN,updates-http.cdn-apple.com
+DOMAIN-SUFFIX,apple.cn

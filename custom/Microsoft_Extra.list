@@ -1,0 +1,6 @@
+# Microsoft connectivity check & Edge/Office CDN
+DOMAIN-SUFFIX,msftconnecttest.com
+DOMAIN-SUFFIX,msftncsi.com
+DOMAIN-SUFFIX,msedge.net
+DOMAIN-SUFFIX,s-msedge.net
+DOMAIN-SUFFIX,copilot.com

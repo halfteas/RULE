@@ -1,0 +1,44 @@
+# RuleHub: Direct_Custom (classical_non_ip)
+# Source: custom/Direct_Custom.list
+# Lines: 31
+# 自定义国内直连域名（三端 Surge 与华硕梅林路由器共用清单）
+# [看剧了 - 北斗星视频源]
+DOMAIN-SUFFIX,api.apibdzy.com
+DOMAIN-SUFFIX,bdzybf11.com
+DOMAIN-SUFFIX,bdzybf22.com
+# [看剧了 - 金鹰视频源]（kr/ov/sd 与主站同源；分片落在 baisiweiting）
+DOMAIN-SUFFIX,jinyingzy.com
+DOMAIN-SUFFIX,kuktxu.com
+DOMAIN-SUFFIX,baisiweiting.com
+# [看剧了 - 360 视频源]
+DOMAIN-SUFFIX,360zyzz.com
+DOMAIN-SUFFIX,maowushi.com
+# [看剧了 - 非凡视频源]（kr/ov/cn 与主站同源）
+DOMAIN-SUFFIX,api.ffzyapi.com
+DOMAIN-SUFFIX,ffzy-online6.com
+DOMAIN-SUFFIX,feifei-play.com
+DOMAIN-SUFFIX,ffzy-play9.com
+DOMAIN-SUFFIX,ffzy-plays.com
+DOMAIN-SUFFIX,ffzy-bofang.com
+DOMAIN-SUFFIX,ffzy-plays50.com
+# [看剧了 - 最大视频源]（注：分片 v13-v15 IP 直连可能重置，出问题先排查）
+DOMAIN-SUFFIX,api.zuidapi.com
+# [看剧了 - 韩小圈视频源]（清单含 lzcdn26 与 high24-playback 两个 CDN）
+DOMAIN-SUFFIX,jennyhow.com
+DOMAIN-SUFFIX,lzcdn26.com
+DOMAIN-SUFFIX,high24-playback.com
+# [看剧了 - 封面与静态图片 CDN]（红果短剧 / 韩小圈 / 番茄小说 / 字节静态图床）
+DOMAIN-SUFFIX,yzzyimg.online
+DOMAIN-SUFFIX,bytetos.com
+DOMAIN-SUFFIX,bytegecko.com
+DOMAIN-SUFFIX,fqnovelstatic.com
+DOMAIN-SUFFIX,fqnovelpic.com
+DOMAIN-SUFFIX,byteimg.com
+DOMAIN-SUFFIX,douyinpic.com
+DOMAIN-SUFFIX,qznovel.com
+DOMAIN-SUFFIX,bytednsdoc.com
+# [App 归因与统计直连]（Adjust 归因回调）
+DOMAIN,app.adjust.com
+# [国内 App / SDK 直连补齐]
+DOMAIN-SUFFIX,ecombdapi.com
+DOMAIN-SUFFIX,ugsdk.cn

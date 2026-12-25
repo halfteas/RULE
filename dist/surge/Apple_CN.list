@@ -1,0 +1,18 @@
+# RuleHub: Apple_CN (classical_non_ip)
+# Source: https://ruleset.skk.moe/List/non_ip/apple_cn.conf
+# Lines: 15
+DOMAIN-SUFFIX,apple.com.cn
+DOMAIN-SUFFIX,cn.apple.com
+DOMAIN-SUFFIX,icloud.com.cn
+DOMAIN-SUFFIX,cn.ls.apple.com
+DOMAIN,api.smoot.apple.cn
+DOMAIN-SUFFIX,cn-ssl.ls.apple.com
+DOMAIN,gs-loc-cn.apple.com
+DOMAIN-SUFFIX,gspe19-cn-ssl.ls.apple.com
+DOMAIN,appleintelligencefeedback.care.apple.com
+DOMAIN-SUFFIX,mzstatic.com
+DOMAIN,swcdn.apple.com
+DOMAIN,iosapps.itunes.apple.com
+DOMAIN,updates.cdn-apple.com
+DOMAIN,updates-http.cdn-apple.com
+DOMAIN-SUFFIX,apple.cn

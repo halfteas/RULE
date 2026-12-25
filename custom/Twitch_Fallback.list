@@ -1,0 +1,7 @@
+# Twitch 本地兜底
+DOMAIN-SUFFIX,twitch.tv
+DOMAIN-SUFFIX,twitchcdn.net
+DOMAIN-SUFFIX,ttvnw.net
+DOMAIN-SUFFIX,jtvnw.net
+DOMAIN-SUFFIX,twitchsvc.net
+DOMAIN-SUFFIX,ext-twitch.tv

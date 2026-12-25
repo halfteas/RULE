@@ -1,0 +1,929 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+const (
+	barkMaxStaleHours = 28.0
+	barkLowRemainGB   = 10.0
+	barkLowRemainPct  = 0.10
+	barkLowExpireDays = 5
+	minHealthyNodes   = 10
+)
+
+var dirtyNodeRE = regexp.MustCompile(`(?i)(Premium|\d+\s*GB?\b|Expire|Traffic|剩余|到期|套餐|重置|Russia|俄罗斯|俄羅斯|Turkey|土耳其|🇷🇺|🇹🇷)`)
+
+var regionList = []string{"HK", "JP", "SG", "TW", "US", "KR"}
+
+var (
+	defaultBarkURLFile    = "/koolshare/configs/rulehub_bark.url"
+	defaultBarkWeeklyFile = "/koolshare/configs/rulehub_bark.weekly"
+)
+
+func readTrimmedFile(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func resolveBarkURL(override string, env map[string]string) string {
+	if s := strings.TrimSpace(override); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(env["RH_BARK_URL"]); s != "" {
+		return s
+	}
+	return readTrimmedFile(defaultBarkURLFile)
+}
+
+func resolveBarkWeekly(flagVal bool, env map[string]string) bool {
+	if !flagVal {
+		return false
+	}
+	envVal := strings.TrimSpace(env["RH_BARK_WEEKLY"])
+	if envVal == "0" {
+		return false
+	}
+	if envVal == "" && readTrimmedFile(defaultBarkWeeklyFile) == "0" {
+		return false
+	}
+	return true
+}
+
+type checkConfig struct {
+	distDir         string
+	storageDir      string
+	controller      string
+	secret          string
+	proxyURL        string
+	barkURL         string
+	weeklyHeartbeat bool
+	notify          bool
+	syncError       string
+	retryDelay      time.Duration
+}
+
+type statusRuleEntry struct {
+	Name          string   `json:"name"`
+	Status        string   `json:"status"`
+	FallbackIndex int      `json:"fallback_index"`
+	Source        string   `json:"source"`
+	Errors        []string `json:"errors"`
+}
+
+type statusSnapshot struct {
+	BuiltAt      string            `json:"built_at"`
+	Total        int               `json:"total"`
+	OK           int               `json:"ok"`
+	Fallback     int               `json:"fallback"`
+	LKGPreserved int               `json:"lkg_preserved"`
+	Failed       int               `json:"failed"`
+	Rules        []statusRuleEntry `json:"rules"`
+}
+
+type subscriptionInfo struct {
+	Upload   int64 `json:"Upload"`
+	Download int64 `json:"Download"`
+	Total    int64 `json:"Total"`
+	Expire   int64 `json:"Expire"`
+}
+
+type pendingAlert struct {
+	Title     string `json:"title"`
+	Body      string `json:"body"`
+	Level     string `json:"level"`
+	CreatedAt string `json:"created_at"`
+}
+
+type checkReport struct {
+	OK           bool              `json:"ok"`
+	Level        string            `json:"level"` // PASS, WARN, FAIL
+	CheckedAt    string            `json:"checked_at"`
+	Fails        []string          `json:"fails"`
+	Warns        []string          `json:"warns"`
+	Summary      string            `json:"summary"`
+	BuiltAt      string            `json:"built_at,omitempty"`
+	RegionDelays map[string]int    `json:"region_delays,omitempty"`
+	ExitLocs     map[string]string `json:"exit_locs,omitempty"`
+	RemainGB     float64           `json:"remain_gb,omitempty"`
+	ExpireDays   *int              `json:"expire_days,omitempty"`
+	Notified     bool              `json:"notified"`
+	NotifyError  string            `json:"notify_error,omitempty"`
+	Heartbeat    bool              `json:"heartbeat,omitempty"`
+	PendingSaved bool              `json:"pending_saved,omitempty"`
+}
+
+// normalizeBarkURL strips example path/query segments such as /title/body?group=...
+// so JSON POST requests always hit <scheme>://<host>/<key>.
+func normalizeBarkURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host + "/" + parts[0]
+}
+
+// decodeBase64Flexible strips whitespace and decodes standard, URL-safe, or unpadded raw base64.
+func decodeBase64Flexible(s string) (string, error) {
+	cleaned := strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '\t', '\r', '\n':
+			return -1
+		default:
+			return r
+		}
+	}, s)
+	if cleaned == "" {
+		return "", fmt.Errorf("empty base64 input")
+	}
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	} {
+		if b, err := enc.DecodeString(cleaned); err == nil {
+			return string(b), nil
+		}
+	}
+	return "", fmt.Errorf("invalid base64 input")
+}
+
+func makeHTTPClient(proxyURL string, timeout time.Duration) *http.Client {
+	tr := &http.Transport{
+		Proxy:                 nil,
+		TLSHandshakeTimeout:   6 * time.Second,
+		ResponseHeaderTimeout: timeout,
+		DisableKeepAlives:     true,
+	}
+	if proxyURL != "" {
+		if pu, err := url.Parse(proxyURL); err == nil {
+			tr.Proxy = http.ProxyURL(pu)
+		}
+	}
+	return &http.Client{Timeout: timeout, Transport: tr}
+}
+
+func postBarkOnce(client *http.Client, endpoint string, payload []byte) error {
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return nil
+}
+
+// sendBark delivers a push via direct connection first, falling back to proxyURL if direct fails.
+func sendBark(barkURL, title, body, level, proxyURL string) error {
+	endpoint := normalizeBarkURL(barkURL)
+	if endpoint == "" {
+		return fmt.Errorf("invalid bark url")
+	}
+	if level == "" {
+		level = "active"
+	}
+	payload, err := json.Marshal(map[string]string{
+		"title": title,
+		"body":  body,
+		"group": "RuleHub",
+		"level": level,
+	})
+	if err != nil {
+		return err
+	}
+	directErr := postBarkOnce(makeHTTPClient("", 10*time.Second), endpoint, payload)
+	if directErr == nil {
+		return nil
+	}
+	if proxyURL != "" {
+		if pxErr := postBarkOnce(makeHTTPClient(proxyURL, 12*time.Second), endpoint, payload); pxErr == nil {
+			return nil
+		} else {
+			return fmt.Errorf("direct failed (%v); proxy failed (%v)", directErr, pxErr)
+		}
+	}
+	return directErr
+}
+
+func pendingAlertPath(storageDir string) string {
+	return filepath.Join(storageDir, "pending_alert.json")
+}
+
+func heartbeatDatePath(storageDir string) string {
+	return filepath.Join(storageDir, "last_heartbeat_date")
+}
+
+func savePendingAlert(storageDir, title, body, level string, now time.Time) error {
+	if storageDir == "" {
+		return fmt.Errorf("empty storage dir")
+	}
+	pa := pendingAlert{
+		Title:     title,
+		Body:      body,
+		Level:     level,
+		CreatedAt: now.Format("2006-01-02 15:04:05"),
+	}
+	data, err := json.MarshalIndent(pa, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWriteBytes(pendingAlertPath(storageDir), append(data, '\n'))
+}
+
+func flushPendingAlert(storageDir, barkURL, proxyURL string) bool {
+	if storageDir == "" || normalizeBarkURL(barkURL) == "" {
+		return false
+	}
+	p := pendingAlertPath(storageDir)
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return false
+	}
+	var pa pendingAlert
+	if err := json.Unmarshal(raw, &pa); err != nil || pa.Title == "" {
+		_ = os.Remove(p)
+		return false
+	}
+	body := fmt.Sprintf("[补发 原时间 %s]\n%s", pa.CreatedAt, pa.Body)
+	if err := sendBark(barkURL, pa.Title, body, pa.Level, proxyURL); err != nil {
+		return false
+	}
+	_ = os.Remove(p)
+	return true
+}
+
+func startPendingAlertFlusher(ctx context.Context, envPath string) {
+	go func() {
+		ticker := time.NewTicker(5 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				env := loadRuntimeEnv(envPath)
+				storageDir := strings.TrimSpace(env["RH_STORAGE"])
+				if storageDir == "" {
+					storageDir = "/opt/rulehub"
+				}
+				if !fileExists(pendingAlertPath(storageDir)) {
+					continue
+				}
+				barkURL := resolveBarkURL("", env)
+				if barkURL == "" {
+					continue
+				}
+				proxyURL := "http://127.0.0.1:23456"
+				if flushPendingAlert(storageDir, barkURL, proxyURL) {
+					log.Printf("bark-flusher: resent pending alert successfully")
+				}
+			}
+		}
+	}()
+}
+
+func checkStatusFile(distDir string, now time.Time) (builtAt string, fails []string, warns []string) {
+	stPath := filepath.Join(distDir, "status.json")
+	raw, err := os.ReadFile(stPath)
+	if err != nil {
+		return "", []string{"无法读取 status.json: " + err.Error()}, nil
+	}
+	var snap statusSnapshot
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		return "", []string{"status.json 解析失败: " + err.Error()}, nil
+	}
+	builtAt = snap.BuiltAt
+	if snap.Failed > 0 {
+		var bad []string
+		for _, r := range snap.Rules {
+			if r.Status != "OK" {
+				bad = append(bad, r.Name)
+			}
+		}
+		sort.Strings(bad)
+		fails = append(fails, fmt.Sprintf("GitHub 规则构建失败 %d 项: %s", snap.Failed, strings.Join(bad, ", ")))
+	}
+	if snap.BuiltAt == "" {
+		warns = append(warns, "status.json 缺少 built_at 时间戳")
+	} else {
+		bt, perr := time.Parse(time.RFC3339, snap.BuiltAt)
+		if perr != nil {
+			bt, perr = time.Parse(time.RFC3339Nano, snap.BuiltAt)
+		}
+		if perr != nil {
+			warns = append(warns, fmt.Sprintf("status.json built_at 无法解析: %s", snap.BuiltAt))
+		} else {
+			ageH := now.Sub(bt).Hours()
+			if ageH > barkMaxStaleHours {
+				fails = append(fails, fmt.Sprintf("GitHub 规则超过 %.0f 小时未更新（当前 %.1fh，可能昨晚 CI 构建失败）", barkMaxStaleHours, ageH))
+			}
+		}
+	}
+	if snap.Fallback > 0 || snap.LKGPreserved > 0 {
+		var fb, lkg []string
+		for _, r := range snap.Rules {
+			if r.FallbackIndex > 0 {
+				fb = append(fb, r.Name)
+			}
+			if strings.Contains(strings.ToUpper(r.Status), "LKG") || strings.Contains(strings.ToUpper(r.Status), "PRESERVED") {
+				lkg = append(lkg, r.Name)
+			}
+		}
+		if snap.Fallback > 0 {
+			warns = append(warns, fmt.Sprintf("上游主源失效已切备源 (%d): %s", snap.Fallback, strings.Join(fb, ", ")))
+		}
+		if snap.LKGPreserved > 0 {
+			warns = append(warns, fmt.Sprintf("上游暴跌触发熔断保留旧版 (%d): %s", snap.LKGPreserved, strings.Join(lkg, ", ")))
+		}
+	}
+	return builtAt, fails, warns
+}
+
+func checkSubscriptionInfo(info *subscriptionInfo, now time.Time) (remGB float64, expDays *int, warns []string) {
+	if info == nil {
+		return 0, nil, nil
+	}
+	if info.Total > 0 {
+		rem := info.Total - info.Upload - info.Download
+		if rem < 0 {
+			rem = 0
+		}
+		remGB = float64(rem) / (1024 * 1024 * 1024)
+		totalGB := float64(info.Total) / (1024 * 1024 * 1024)
+		if remGB < barkLowRemainGB || (totalGB > 0 && remGB/totalGB < barkLowRemainPct) {
+			warns = append(warns, fmt.Sprintf("机场剩余流量不足: %.1f / %.0f GB", remGB, totalGB))
+		}
+	}
+	if info.Expire > 0 {
+		d := int(time.Unix(info.Expire, 0).Sub(now).Hours() / 24)
+		expDays = &d
+		if d < barkLowExpireDays {
+			warns = append(warns, fmt.Sprintf("机场订阅即将到期: 剩 %d 天", d))
+		}
+	}
+	return remGB, expDays, warns
+}
+
+func parseTemplateGroupMembers(distDir string) (map[string][]string, error) {
+	tplPath := filepath.Join(distDir, "mihomo", "router_template.yaml")
+	raw, err := os.ReadFile(tplPath)
+	if err != nil {
+		return nil, err
+	}
+	_, sections := splitTopLevelSections(string(raw))
+	var pgLines []string
+	for _, sec := range sections {
+		if sec.key == "proxy-groups" {
+			pgLines = sec.lines
+			break
+		}
+	}
+	if len(pgLines) < 2 {
+		return nil, fmt.Errorf("missing proxy-groups in template")
+	}
+	out := map[string][]string{}
+	cur := ""
+	inProxies := false
+	for _, ln := range pgLines[1:] {
+		if strings.HasPrefix(ln, "  - ") {
+			inProxies = false
+			rest := strings.TrimSpace(strings.TrimPrefix(ln, "  - "))
+			if strings.HasPrefix(rest, "name:") {
+				cur = unquoteYAMLSingle(strings.TrimPrefix(rest, "name:"))
+			}
+			continue
+		}
+		if inProxies {
+			if strings.HasPrefix(ln, "      - ") {
+				out[cur] = append(out[cur], unquoteYAMLSingle(strings.TrimPrefix(ln, "      - ")))
+				continue
+			}
+			inProxies = false
+		}
+		if cur != "" && strings.HasPrefix(ln, "    proxies:") {
+			rest := strings.TrimSpace(strings.TrimPrefix(ln, "    proxies:"))
+			if rest == "" {
+				inProxies = true
+			} else if strings.HasPrefix(rest, "[") && strings.HasSuffix(rest, "]") {
+				inner := strings.TrimSpace(rest[1 : len(rest)-1])
+				if inner != "" {
+					for _, part := range strings.Split(inner, ",") {
+						out[cur] = append(out[cur], unquoteYAMLSingle(part))
+					}
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+func strSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func retryOnce(delay time.Duration, fn func() error) error {
+	err := fn()
+	if err == nil {
+		return nil
+	}
+	if delay > 0 {
+		time.Sleep(delay)
+	}
+	return fn()
+}
+
+func probeTraceLoc(client *http.Client, targetURL string) (string, string, error) {
+	req, err := http.NewRequest(http.MethodGet, targetURL, nil)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		return "", "", err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	loc, ip := "", ""
+	for _, ln := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(ln, "loc=") {
+			loc = strings.TrimSpace(strings.TrimPrefix(ln, "loc="))
+		} else if strings.HasPrefix(ln, "ip=") {
+			ip = strings.TrimSpace(strings.TrimPrefix(ln, "ip="))
+		}
+	}
+	if loc == "" {
+		return "", "", fmt.Errorf("missing loc in trace response")
+	}
+	return loc, ip, nil
+}
+
+func probeHTTPStatus(client *http.Client, targetURL string, allowRedirect bool) (int, error) {
+	req, err := http.NewRequest(http.MethodGet, targetURL, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return resp.StatusCode, nil
+	}
+	if allowRedirect && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return resp.StatusCode, nil
+	}
+	return resp.StatusCode, fmt.Errorf("HTTP %d", resp.StatusCode)
+}
+
+func probeGroupNodeDelay(client *controllerClient, group, node string) (int, error) {
+	path := "/group/" + url.PathEscape(group) + "/delay?url=" + url.QueryEscape("https://www.gstatic.com/generate_204") + "&timeout=5000"
+	var delays map[string]int
+	if _, err := client.requestJSON(http.MethodGet, path, nil, &delays); err != nil {
+		return 0, err
+	}
+	d, ok := delays[node]
+	if !ok || d <= 0 {
+		return 0, fmt.Errorf("node %q missing or delay=%d in group %s", node, d, group)
+	}
+	return d, nil
+}
+
+func runHealthCheck(cfg checkConfig) checkReport {
+	now := time.Now().In(resolveLocalLocation("/etc/TZ"))
+	rep := checkReport{
+		CheckedAt:    now.Format("2006-01-02 15:04:05"),
+		RegionDelays: map[string]int{},
+		ExitLocs:     map[string]string{},
+	}
+	var fails, warns []string
+
+	// 1. Sync error passed from rulehub_sync.sh
+	if strings.TrimSpace(cfg.syncError) != "" {
+		fails = append(fails, "规则同步失败: "+strings.TrimSpace(cfg.syncError))
+	}
+
+	// 2. GitHub dist/status.json health & staleness (> 28h)
+	builtAt, stFails, stWarns := checkStatusFile(cfg.distDir, now)
+	rep.BuiltAt = builtAt
+	fails = append(fails, stFails...)
+	warns = append(warns, stWarns...)
+
+	// 3. Mihomo API inspection
+	client := newControllerClient(cfg.controller, cfg.secret)
+	var ver struct {
+		Version string `json:"version"`
+	}
+	var mcfg map[string]any
+	var pxWrap struct {
+		Proxies map[string]proxyInfo `json:"proxies"`
+	}
+	var rpWrap struct {
+		Providers map[string]ruleProviderInfo `json:"providers"`
+	}
+	var rlWrap struct {
+		Rules []any `json:"rules"`
+	}
+	var ppWrap struct {
+		Providers map[string]struct {
+			Proxies []struct {
+				Name string `json:"name"`
+			} `json:"proxies"`
+			SubscriptionInfo *subscriptionInfo `json:"subscriptionInfo"`
+		} `json:"providers"`
+	}
+
+	mcOK := true
+	if _, err := client.requestJSON("GET", "/version", nil, &ver); err != nil {
+		fails = append(fails, "Mihomo 控制接口不可达: "+err.Error())
+		mcOK = false
+	} else if _, err := client.requestJSON("GET", "/configs", nil, &mcfg); err != nil {
+		fails = append(fails, "读取 Mihomo /configs 失败: "+err.Error())
+		mcOK = false
+	} else {
+		if mode, _ := mcfg["mode"].(string); mode != "rule" {
+			fails = append(fails, fmt.Sprintf("Mihomo 运行模式异常: %q (应为 rule)", mode))
+		}
+		if _, err := client.requestJSON("GET", "/proxies", nil, &pxWrap); err != nil {
+			fails = append(fails, "读取 /proxies 失败: "+err.Error())
+			mcOK = false
+		}
+		if _, err := client.requestJSON("GET", "/providers/rules", nil, &rpWrap); err != nil {
+			fails = append(fails, "读取 /providers/rules 失败: "+err.Error())
+			mcOK = false
+		}
+		if _, err := client.requestJSON("GET", "/rules", nil, &rlWrap); err != nil {
+			fails = append(fails, "读取 /rules 失败: "+err.Error())
+			mcOK = false
+		}
+		_, _ = client.requestJSON("GET", "/providers/proxies", nil, &ppWrap)
+	}
+
+	// 4. Layout, providers, rule count, proxy groups, airport subscription
+	if mcOK {
+		expectedProviders := expectedTemplateProviders(cfg.distDir)
+		expectedGroups := expectedTemplateGroups(cfg.distDir)
+		layout := detectLayout(rpWrap.Providers, expectedProviders, pxWrap.Proxies, expectedGroups)
+		if layout == "RULEHUB_OUTDATED" {
+			warns = append(warns, "检测到模板新增规则集或策略组，请到维护中心执行 Plan A 迁移")
+		} else if layout != "RULEHUB_FILE" {
+			fails = append(fails, "Mihomo 布局异常: "+layout)
+		}
+
+		if len(expectedProviders) > 0 && len(rpWrap.Providers) != len(expectedProviders) {
+			fails = append(fails, fmt.Sprintf("rule-providers 数量异常: %d/%d", len(rpWrap.Providers), len(expectedProviders)))
+		}
+		var nonFile, zeroRP []string
+		for nm, info := range rpWrap.Providers {
+			if info.VehicleType != "File" || info.Format != "TextRule" {
+				nonFile = append(nonFile, nm)
+			}
+			if !strings.HasPrefix(nm, "Local_") && info.RuleCount <= 0 {
+				zeroRP = append(zeroRP, nm)
+			}
+		}
+		sort.Strings(nonFile)
+		sort.Strings(zeroRP)
+		if len(nonFile) > 0 {
+			fails = append(fails, "存在非 File 规则源: "+strings.Join(nonFile, ", "))
+		}
+		if len(zeroRP) > 0 {
+			fails = append(fails, "存在 0 行空规则集: "+strings.Join(zeroRP, ", "))
+		}
+
+		if ruleLines, _, _, err := parseTemplateRulesAndProviders(cfg.distDir); err == nil {
+			if len(rlWrap.Rules) != len(ruleLines)+1 { // template rules + MATCH,Final
+				if len(rlWrap.Rules) != len(ruleLines) {
+					fails = append(fails, fmt.Sprintf("主规则数与模板不符: 运行=%d 模板=%d", len(rlWrap.Rules), len(ruleLines)))
+				}
+			}
+		}
+
+		if expMembers, err := parseTemplateGroupMembers(cfg.distDir); err == nil {
+			var missingG, diffG []string
+			for gid, want := range expMembers {
+				live, ok := pxWrap.Proxies[gid]
+				if !ok {
+					missingG = append(missingG, gid)
+				} else if !strSlicesEqual(live.All, want) {
+					diffG = append(diffG, gid)
+				}
+			}
+			sort.Strings(missingG)
+			sort.Strings(diffG)
+			if len(missingG) > 0 {
+				fails = append(fails, "缺失策略组: "+strings.Join(missingG, ", "))
+			}
+			if len(diffG) > 0 {
+				fails = append(fails, "策略组可选项与模板不一致: "+strings.Join(diffG, ", "))
+			}
+		}
+
+		if px, ok := pxWrap.Proxies["Proxies"]; ok {
+			if len(px.All) < minHealthyNodes {
+				fails = append(fails, fmt.Sprintf("Proxies 可用节点过少: %d", len(px.All)))
+			}
+			var dirty []string
+			for _, n := range px.All {
+				if dirtyNodeRE.MatchString(n) {
+					dirty = append(dirty, n)
+				}
+			}
+			if len(dirty) > 0 {
+				fails = append(fails, fmt.Sprintf("Proxies 混入脏节点 (%d): %s", len(dirty), dirty[0]))
+			}
+		}
+
+		if fullProv, ok := ppWrap.Providers["Full"]; ok {
+			remGB, expDays, subWarns := checkSubscriptionInfo(fullProv.SubscriptionInfo, now)
+			rep.RemainGB = remGB
+			rep.ExpireDays = expDays
+			warns = append(warns, subWarns...)
+		}
+
+		// 6. 6 region nodes delay liveness (retry once after delay)
+		liveSel := selectorMap(pxWrap.Proxies)
+		var deadRegions []string
+		for _, rg := range regionList {
+			node := liveSel[rg]
+			if node == "" {
+				deadRegions = append(deadRegions, rg+"(未选)")
+				continue
+			}
+			var delay int
+			err := retryOnce(cfg.retryDelay, func() error {
+				d, e := probeGroupNodeDelay(client, rg, node)
+				if e != nil {
+					return e
+				}
+				delay = d
+				return nil
+			})
+			if err != nil {
+				deadRegions = append(deadRegions, rg)
+			} else {
+				rep.RegionDelays[rg] = delay
+			}
+		}
+		if len(deadRegions) > 0 {
+			fails = append(fails, "主力地区节点超时: "+strings.Join(deadRegions, ", "))
+		}
+
+		// Exit-country loc checks & connectivity via router proxy
+		if cfg.proxyURL != "" {
+			pxClient := makeHTTPClient(cfg.proxyURL, 10*time.Second)
+			traceChecks := []struct {
+				group string
+				url   string
+			}{
+				{"X", "https://grok.com/cdn-cgi/trace"},
+				{"OpenAI", "https://chatgpt.com/cdn-cgi/trace"},
+				{"OKX", "https://www.okx.com/cdn-cgi/trace"},
+			}
+			for _, tc := range traceChecks {
+				want := liveSel[tc.group]
+				if len(want) != 2 {
+					continue
+				}
+				var gotLoc, gotIP string
+				err := retryOnce(cfg.retryDelay, func() error {
+					l, ip, e := probeTraceLoc(pxClient, tc.url)
+					if e != nil {
+						return e
+					}
+					gotLoc, gotIP = l, ip
+					return nil
+				})
+				if err != nil {
+					warns = append(warns, fmt.Sprintf("%s 出口校验超时: %v", tc.group, err))
+					continue
+				}
+				rep.ExitLocs[tc.group] = gotLoc
+				if !strings.EqualFold(gotLoc, want) {
+					fails = append(fails, fmt.Sprintf("%s 出口国家漂移! 预期=%s 实测=%s (IP=%s)", tc.group, want, gotLoc, gotIP))
+				}
+			}
+
+			if err := retryOnce(cfg.retryDelay, func() error {
+				_, e := probeHTTPStatus(pxClient, "https://www.gstatic.com/generate_204", false)
+				return e
+			}); err != nil {
+				fails = append(fails, "代理联网失败 (gstatic 204): "+err.Error())
+			}
+			if err := retryOnce(cfg.retryDelay, func() error {
+				_, e := probeHTTPStatus(pxClient, "https://www.baidu.com", true)
+				return e
+			}); err != nil {
+				fails = append(fails, "直连联网失败 (baidu.com): "+err.Error())
+			}
+		}
+	}
+
+	rep.Fails = fails
+	rep.Warns = warns
+	if len(fails) > 0 {
+		rep.Level = "FAIL"
+		rep.OK = false
+	} else if len(warns) > 0 {
+		rep.Level = "WARN"
+		rep.OK = true
+	} else {
+		rep.Level = "PASS"
+		rep.OK = true
+	}
+	rep.Summary = fmt.Sprintf("%s (严重=%d, 预警=%d)", rep.Level, len(fails), len(warns))
+
+	// 7. Bark notification & Sunday silent weekly heartbeat
+	if cfg.notify && normalizeBarkURL(cfg.barkURL) != "" {
+		_ = flushPendingAlert(cfg.storageDir, cfg.barkURL, cfg.proxyURL)
+		if len(fails) > 0 || len(warns) > 0 {
+			var lines []string
+			for _, f := range fails {
+				lines = append(lines, "🔴 "+f)
+			}
+			for _, w := range warns {
+				lines = append(lines, "🟡 "+w)
+			}
+			title := fmt.Sprintf("🚨 RuleHub 异常 (%d严重/%d预警)", len(fails), len(warns))
+			level := "timeSensitive"
+			if len(fails) == 0 {
+				title = fmt.Sprintf("⚠️ RuleHub 预警 (%d项)", len(warns))
+				level = "passive"
+			}
+			body := strings.Join(lines, "\n")
+			if err := sendBark(cfg.barkURL, title, body, level, cfg.proxyURL); err != nil {
+				rep.NotifyError = err.Error()
+				if serr := savePendingAlert(cfg.storageDir, title, body, level, now); serr == nil {
+					rep.PendingSaved = true
+				}
+			} else {
+				rep.Notified = true
+			}
+		} else if cfg.weeklyHeartbeat && now.Weekday() == time.Sunday {
+			today := now.Format("2006-01-02")
+			hbPath := heartbeatDatePath(cfg.storageDir)
+			lastHB, _ := os.ReadFile(hbPath)
+			if strings.TrimSpace(string(lastHB)) != today {
+				subInfo := ""
+				if rep.RemainGB > 0 {
+					subInfo += fmt.Sprintf("\n机场剩余: %.1f GB", rep.RemainGB)
+				}
+				if rep.ExpireDays != nil {
+					subInfo += fmt.Sprintf(" / 到期剩 %d 天", *rep.ExpireDays)
+				}
+				locInfo := ""
+				if len(rep.ExitLocs) > 0 {
+					var lp []string
+					for _, k := range []string{"X", "OpenAI", "OKX"} {
+						if v := rep.ExitLocs[k]; v != "" {
+							lp = append(lp, k+"="+v)
+						}
+					}
+					if len(lp) > 0 {
+						locInfo = "\n出口校验: " + strings.Join(lp, ", ")
+					}
+				}
+				hbBody := fmt.Sprintf("本周同步与分流体检全正常 ✅\n规则源与策略组校验通过%s%s", locInfo, subInfo)
+				if err := sendBark(cfg.barkURL, "✅ RuleHub 周报：一切正常", hbBody, "passive", cfg.proxyURL); err != nil {
+					rep.NotifyError = err.Error()
+				} else {
+					rep.Notified = true
+					rep.Heartbeat = true
+					_ = atomicWriteBytes(hbPath, []byte(today+"\n"))
+				}
+			}
+		}
+	}
+	return rep
+}
+
+func runCheckCLI(args []string) int {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	distDir := fs.String("dist", "", "RuleHub dist directory")
+	storageDir := fs.String("storage", "", "RuleHub storage directory")
+	controller := fs.String("controller", "", "Mihomo controller base URL")
+	secret := fs.String("secret", "", "Mihomo controller secret")
+	proxyURL := fs.String("proxy", "", "Mihomo HTTP proxy URL (e.g. http://127.0.0.1:23456)")
+	barkURL := fs.String("bark", "", "Optional Bark URL override")
+	weekly := fs.Bool("weekly", true, "Enable Sunday silent weekly heartbeat")
+	notify := fs.Bool("notify", false, "Send Bark notification on WARN/FAIL or Sunday heartbeat")
+	syncErr := fs.String("sync-error", "", "Optional sync error message to include as FAIL")
+	if err := fs.Parse(args); err != nil {
+		emitMigrateJSON(os.Stderr, map[string]any{"ok": false, "error": err.Error()})
+		return 1
+	}
+
+	env := loadRuntimeEnv("/tmp/rulehub_env.conf")
+	stDir := strings.TrimSpace(*storageDir)
+	if stDir == "" {
+		stDir = strings.TrimSpace(env["RH_STORAGE"])
+	}
+	if stDir == "" {
+		stDir = "/opt/rulehub"
+	}
+	dDir := strings.TrimSpace(*distDir)
+	if dDir == "" {
+		dDir = filepath.Join(stDir, "dist")
+	}
+	ctrl := strings.TrimSpace(*controller)
+	if ctrl == "" {
+		ctrl = "http://" + strings.TrimSpace(env["RH_MC_API"])
+	}
+	sec := *secret
+	if sec == "" {
+		sec = env["RH_MC_SECRET"]
+	}
+	bark := resolveBarkURL(*barkURL, env)
+	wk := resolveBarkWeekly(*weekly, env)
+
+	rep := runHealthCheck(checkConfig{
+		distDir:         dDir,
+		storageDir:      stDir,
+		controller:      ctrl,
+		secret:          sec,
+		proxyURL:        strings.TrimSpace(*proxyURL),
+		barkURL:         bark,
+		weeklyHeartbeat: wk,
+		notify:          *notify,
+		syncError:       *syncErr,
+		retryDelay:      5 * time.Second,
+	})
+	emitMigrateJSON(os.Stdout, rep)
+	if rep.Level == "FAIL" {
+		return 1
+	}
+	return 0
+}
+
+func runNotifyCLI(args []string) int {
+	fs := flag.NewFlagSet("notify", flag.ContinueOnError)
+	barkURL := fs.String("bark", "", "Bark URL override")
+	title := fs.String("title", "RuleHub 通知", "Notification title")
+	body := fs.String("body", "", "Notification body")
+	level := fs.String("level", "active", "Bark level (active/timeSensitive/passive)")
+	proxyURL := fs.String("proxy", "http://127.0.0.1:23456", "Fallback HTTP proxy URL")
+	if err := fs.Parse(args); err != nil {
+		emitMigrateJSON(os.Stderr, map[string]any{"ok": false, "error": err.Error()})
+		return 1
+	}
+	env := loadRuntimeEnv("/tmp/rulehub_env.conf")
+	bark := resolveBarkURL(*barkURL, env)
+	if err := sendBark(bark, *title, *body, *level, strings.TrimSpace(*proxyURL)); err != nil {
+		emitMigrateJSON(os.Stderr, map[string]any{"ok": false, "error": err.Error()})
+		return 1
+	}
+	emitMigrateJSON(os.Stdout, map[string]any{"ok": true})
+	return 0
+}

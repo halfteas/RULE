@@ -1,0 +1,6 @@
+# RuleHub Extra Global Dev & Script domains (avoid FINAL DNS lookup / direct timeout)
+DOMAIN-SUFFIX,docker.io
+DOMAIN-SUFFIX,docker.com
+DOMAIN-SUFFIX,pypi.org
+DOMAIN-SUFFIX,pythonhosted.org
+DOMAIN-SUFFIX,ddgksf2013.top

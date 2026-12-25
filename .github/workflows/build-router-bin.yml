@@ -1,0 +1,48 @@
+name: Build Router ARM64 Binary (rulehub-httpd)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'cmd/rulehub-httpd/**'
+      - '.github/workflows/build-router-bin.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-arm64:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Run Go unit tests
+        working-directory: cmd/rulehub-httpd
+        run: go test -v ./...
+
+      - name: Compile static linux/arm64 rulehub-httpd
+        working-directory: cmd/rulehub-httpd
+        run: |
+          mkdir -p ../../dist/bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../../dist/bin/rulehub-httpd-arm64 .
+          ls -lh ../../dist/bin/rulehub-httpd-arm64
+          file ../../dist/bin/rulehub-httpd-arm64
+
+      - name: Commit & push binary if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/bin/rulehub-httpd-arm64
+          if git diff --cached --quiet; then
+            echo "No binary change."
+          else
+            git commit -m "chore(bin): build linux/arm64 rulehub-httpd"
+            git pull --rebase origin main
+            git push
+          fi

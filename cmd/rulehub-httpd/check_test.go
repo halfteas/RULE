@@ -1,0 +1,240 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestNormalizeBarkURL(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"https://api.day.app/ABC123/title/body?group=example&ttl=600", "https://api.day.app/ABC123"},
+		{"https://api.day.app/ABC123/", "https://api.day.app/ABC123"},
+		{"  https://bark.example.com/KEY999  ", "https://bark.example.com/KEY999"},
+		{"not-a-url", ""},
+		{"https://api.day.app/", ""},
+	}
+	for _, tc := range cases {
+		if got := normalizeBarkURL(tc.in); got != tc.want {
+			t.Errorf("normalizeBarkURL(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestSendBarkDirectSuccess(t *testing.T) {
+	var gotTitle, gotLevel, gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotTitle = body["title"]
+		gotLevel = body["level"]
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":200}`))
+	}))
+	defer srv.Close()
+
+	if err := sendBark(srv.URL+"/KEY/title/body?group=test", "Alert", "Body text", "timeSensitive", ""); err != nil {
+		t.Fatalf("sendBark failed: %v", err)
+	}
+	if gotPath != "/KEY" || gotTitle != "Alert" || gotLevel != "timeSensitive" {
+		t.Fatalf("unexpected bark payload: path=%q title=%q level=%q", gotPath, gotTitle, gotLevel)
+	}
+}
+
+func TestCheckStatusFileStates(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+
+	write := func(s statusSnapshot) {
+		b, _ := json.Marshal(s)
+		if err := os.WriteFile(filepath.Join(dir, "status.json"), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write(statusSnapshot{BuiltAt: now.Add(-6 * time.Hour).Format(time.RFC3339), Total: 44, OK: 44})
+	_, fails, warns := checkStatusFile(dir, now)
+	if len(fails) != 0 || len(warns) != 0 {
+		t.Fatalf("expected healthy, got fails=%v warns=%v", fails, warns)
+	}
+
+	write(statusSnapshot{BuiltAt: now.Add(-30 * time.Hour).Format(time.RFC3339), Total: 44, OK: 44})
+	_, fails, _ = checkStatusFile(dir, now)
+	if len(fails) != 1 || !strings.Contains(fails[0], "28") {
+		t.Fatalf("expected >28h stale fail, got %v", fails)
+	}
+
+	write(statusSnapshot{
+		BuiltAt:  now.Add(-2 * time.Hour).Format(time.RFC3339),
+		Total:    44,
+		OK:       43,
+		Failed:   1,
+		Fallback: 1,
+		Rules: []statusRuleEntry{
+			{Name: "Meta", Status: "FAIL"},
+			{Name: "Google", Status: "OK", FallbackIndex: 1},
+		},
+	})
+	_, fails, warns = checkStatusFile(dir, now)
+	if len(fails) != 1 || !strings.Contains(fails[0], "Meta") {
+		t.Fatalf("expected Meta fail, got %v", fails)
+	}
+	if len(warns) != 1 || !strings.Contains(warns[0], "Google") {
+		t.Fatalf("expected Google fallback warn, got %v", warns)
+	}
+}
+
+func TestCheckSubscriptionInfo(t *testing.T) {
+	now := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	gb := int64(1024 * 1024 * 1024)
+
+	rem, exp, warns := checkSubscriptionInfo(&subscriptionInfo{
+		Upload:   10 * gb,
+		Download: 30 * gb,
+		Total:    200 * gb,
+		Expire:   now.Add(100 * 24 * time.Hour).Unix(),
+	}, now)
+	if rem != 160 || exp == nil || *exp != 100 || len(warns) != 0 {
+		t.Fatalf("healthy sub unexpected: rem=%.1f exp=%v warns=%v", rem, exp, warns)
+	}
+
+	_, _, warns = checkSubscriptionInfo(&subscriptionInfo{
+		Upload:   100 * gb,
+		Download: 95 * gb,
+		Total:    200 * gb,
+		Expire:   now.Add(3 * 24 * time.Hour).Unix(),
+	}, now)
+	if len(warns) != 2 {
+		t.Fatalf("expected 2 warnings (low GB + low expire), got %v", warns)
+	}
+}
+
+func TestPendingAlertSaveAndFlush(t *testing.T) {
+	dir := t.TempDir()
+	var hits atomic.Int32
+	var gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		var b map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		gotBody = b["body"]
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 12, 25, 8, 0, 5, 0, time.UTC)
+	if err := savePendingAlert(dir, "Test", "detail line", "timeSensitive", now); err != nil {
+		t.Fatalf("savePendingAlert failed: %v", err)
+	}
+	if !flushPendingAlert(dir, srv.URL+"/KEY", "") {
+		t.Fatal("expected flushPendingAlert true")
+	}
+	if hits.Load() != 1 || !strings.Contains(gotBody, "补发") || !strings.Contains(gotBody, "detail line") {
+		t.Fatalf("unexpected resent body: hits=%d body=%q", hits.Load(), gotBody)
+	}
+	if fileExists(pendingAlertPath(dir)) {
+		t.Fatal("pending_alert.json should be deleted after successful flush")
+	}
+}
+
+func TestDecodeBase64Flexible(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+		ok   bool
+	}{
+		{"std padded", "aHR0cHM6Ly9hcGkuZGF5LmFwcC9BQkMxMjM=", "https://api.day.app/ABC123", true},
+		{"std unpadded", "aHR0cHM6Ly9hcGkuZGF5LmFwcC9BQkMxMjM", "https://api.day.app/ABC123", true},
+		{"url safe unpadded", "aHR0cHM6Ly9leGFtcGxlLmNvbS8-Pz8", "https://example.com/>??", true},
+		{"whitespace wrapped", "aHR0cHM6Ly9hcGku\nZGF5LmFwcC9BQkMxMjM=", "https://api.day.app/ABC123", true},
+		{"empty", "   ", "", false},
+		{"invalid", "%%%not-base64%%%", "", false},
+	}
+	for _, tc := range cases {
+		got, err := decodeBase64Flexible(tc.in)
+		if tc.ok && (err != nil || got != tc.want) {
+			t.Errorf("%s: decodeBase64Flexible(%q) = (%q, %v), want (%q, nil)", tc.name, tc.in, got, err, tc.want)
+		}
+		if !tc.ok && err == nil {
+			t.Errorf("%s: expected error for %q, got %q", tc.name, tc.in, got)
+		}
+	}
+}
+
+func TestProbeGroupNodeDelay(t *testing.T) {
+	var gotPath, gotURL, gotTimeout string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotURL = r.URL.Query().Get("url")
+		gotTimeout = r.URL.Query().Get("timeout")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"🇯🇵 Japan 24": 58, "🇯🇵 Japan 01": 0}`))
+	}))
+	defer srv.Close()
+
+	client := newControllerClient(srv.URL, "sec")
+	delay, err := probeGroupNodeDelay(client, "JP", "🇯🇵 Japan 24")
+	if err != nil {
+		t.Fatalf("probeGroupNodeDelay failed: %v", err)
+	}
+	if delay != 58 {
+		t.Fatalf("delay = %d, want 58", delay)
+	}
+	if gotPath != "/group/JP/delay" || gotURL != "https://www.gstatic.com/generate_204" || gotTimeout != "5000" {
+		t.Fatalf("unexpected request: path=%q url=%q timeout=%q", gotPath, gotURL, gotTimeout)
+	}
+	if _, err := probeGroupNodeDelay(client, "JP", "🇯🇵 Japan 01"); err == nil {
+		t.Fatal("expected error for delay=0 node")
+	}
+	if _, err := probeGroupNodeDelay(client, "JP", "Missing Node"); err == nil {
+		t.Fatal("expected error for missing node")
+	}
+}
+
+func TestResolveBarkConfigFileFallback(t *testing.T) {
+	dir := t.TempDir()
+	urlFile := filepath.Join(dir, "rulehub_bark.url")
+	wkFile := filepath.Join(dir, "rulehub_bark.weekly")
+	origURL, origWK := defaultBarkURLFile, defaultBarkWeeklyFile
+	defaultBarkURLFile, defaultBarkWeeklyFile = urlFile, wkFile
+	t.Cleanup(func() {
+		defaultBarkURLFile, defaultBarkWeeklyFile = origURL, origWK
+	})
+
+	if err := os.WriteFile(urlFile, []byte("https://api.day.app/FILEKEY\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wkFile, []byte("0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := resolveBarkURL("", map[string]string{}); got != "https://api.day.app/FILEKEY" {
+		t.Fatalf("file fallback URL = %q", got)
+	}
+	if got := resolveBarkURL("", map[string]string{"RH_BARK_URL": "https://api.day.app/ENVKEY"}); got != "https://api.day.app/ENVKEY" {
+		t.Fatalf("env override URL = %q", got)
+	}
+	if got := resolveBarkURL("https://api.day.app/ARGKEY", map[string]string{"RH_BARK_URL": "https://api.day.app/ENVKEY"}); got != "https://api.day.app/ARGKEY" {
+		t.Fatalf("explicit override URL = %q", got)
+	}
+	if resolveBarkWeekly(true, map[string]string{}) {
+		t.Fatal("expected weekly=false from flash file")
+	}
+	if !resolveBarkWeekly(true, map[string]string{"RH_BARK_WEEKLY": "1"}) {
+		t.Fatal("expected env RH_BARK_WEEKLY=1 to override file")
+	}
+	if resolveBarkWeekly(false, map[string]string{"RH_BARK_WEEKLY": "1"}) {
+		t.Fatal("expected explicit flag=false to win")
+	}
+}

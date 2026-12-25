@@ -1,0 +1,93 @@
+name: Build RuleHub (Surge & Mihomo)
+
+on:
+  schedule:
+    # 每天北京时间 01:17 自动构建（UTC 17:17，提前避开免费队列拥堵，确保路由器 06:30 同步前出包）
+    - cron: '17 17 * * *'
+  workflow_dispatch:
+  push:
+    paths:
+      - 'manifest.json'
+      - 'routing_spec.json'
+      - 'custom/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - '.github/workflows/build-rules.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Render public Mihomo router_template.yaml
+        run: python3 scripts/render_all.py --template-only
+
+      - name: Build Surge & Mihomo rules with multi-source fallback and circuit breaker
+        run: python3 scripts/build_rules.py
+
+      - name: Run automated RuleHub test suite
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Compare standby app sources with effective Surge routing
+        run: python3 scripts/source_audit.py >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Optional - Compile Mihomo .mrs binary rules (best effort)
+        continue-on-error: true
+        run: |
+          mkdir -p dist/mihomo/mrs
+          MIHOMO_VER=$(curl -sSf https://api.github.com/repos/MetaCubeX/mihomo/releases/latest | python3 -c "import sys,json; print(json.load(sys.stdin)['tag_name'])" || true)
+          if [ -n "$MIHOMO_VER" ]; then
+            curl -sSL "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VER}/mihomo-linux-amd64-${MIHOMO_VER}.gz" -o /tmp/mihomo.gz
+            gunzip -f /tmp/mihomo.gz
+            chmod +x /tmp/mihomo
+            python3 - <<'PY'
+          import json, subprocess, pathlib
+          manifest = json.loads(pathlib.Path("manifest.json").read_text(encoding="utf-8"))
+          for r in manifest["rules"]:
+              name, kind = r["name"], r["kind"]
+              if kind not in ("domainset", "ip"):
+                  continue
+              behavior = "domain" if kind == "domainset" else "ipcidr"
+              src = pathlib.Path("dist/mihomo") / f"{name}.list"
+              dst = pathlib.Path("dist/mihomo/mrs") / f"{name}.mrs"
+              if src.exists():
+                  subprocess.run(["/tmp/mihomo", "convert-ruleset", behavior, "text", str(src), str(dst)], check=False)
+          PY
+          fi
+
+      - name: Write Build Summary
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, pathlib
+          s = json.loads(pathlib.Path("dist/status.json").read_text(encoding="utf-8"))
+          print(f"### RuleHub Build Summary ({s['built_at']})")
+          print(f"- Total: **{s['total']}**, OK: **{s['ok']}**, Fallback: **{s['fallback']}**, LKG Preserved: **{s['lkg_preserved']}**, Failed: **{s['failed']}**")
+          print("")
+          print("| Rule | Kind | Status | Lines | Source |")
+          print("| :--- | :--- | :--- | ---: | :--- |")
+          for item in s["rules"]:
+              print(f"| `{item['name']}` | `{item['kind']}` | `{item['status']}` | {item['lines']} | `{item['source']}` |")
+          PY
+
+      - name: Commit & push dist if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/
+          if git diff --cached --quiet; then
+            echo "No rule changes detected."
+          else
+            git commit -m "chore(rules): auto build $(date -u +'%Y-%m-%dT%H:%MZ')"
+            git pull --rebase origin main
+            git push
+          fi

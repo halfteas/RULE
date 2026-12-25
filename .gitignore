@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+secrets.local.json
+*.local.json
+一键维护.ps1
+*_维护说明.md
+*_部署说明.md

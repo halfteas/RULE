@@ -1,0 +1,7 @@
+# RuleHub: RedotPay (classical_non_ip)
+# Source: custom/RedotPay.list
+# Lines: 4
+DOMAIN-SUFFIX,redotpay.com
+DOMAIN-SUFFIX,redotpay.net
+DOMAIN,redotpay.zendesk.com
+DOMAIN-SUFFIX,red-3t5nvttg.com

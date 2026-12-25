@@ -1,0 +1,5 @@
+# RuleHub: Domestic_IP (ip)
+# Source: https://ruleset.skk.moe/List/ip/domestic.conf
+# Lines: 2
+IP-CIDR,140.205.1.0/24,no-resolve
+IP-CIDR,162.14.0.0/18,no-resolve

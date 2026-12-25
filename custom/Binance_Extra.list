@@ -1,0 +1,3 @@
+# Binance 额外域名（与原 Surge Rules.dconf 保持一致）
+DOMAIN-SUFFIX,binance.info
+DOMAIN-SUFFIX,bnappzh.com

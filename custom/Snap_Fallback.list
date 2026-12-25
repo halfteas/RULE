@@ -1,0 +1,11 @@
+# Snapchat 本地兜底
+DOMAIN-SUFFIX,snapchat.com
+DOMAIN-SUFFIX,snap.com
+DOMAIN-SUFFIX,sc-cdn.net
+DOMAIN-SUFFIX,sc-gw.com
+DOMAIN-SUFFIX,sc-jpl.com
+DOMAIN-SUFFIX,sc-prod.net
+DOMAIN-SUFFIX,sc-static.net
+DOMAIN-SUFFIX,snap-dev.net
+DOMAIN-SUFFIX,snapads.com
+DOMAIN-SUFFIX,snapkit.co

@@ -1,0 +1,744 @@
+# 由 RuleHub/scripts/render_all.py 自动生成（单一源：routing_spec.json）
+# 适配：Merlin Clash 1.3.0.A64 + Mihomo v1.19.34
+# 规则源：公开模板（由路由器 RuleHub 插件注入本地订阅 URL、API/Secret 与规则源后热重载）
+
+proxies:
+
+proxy-providers:
+  Full:
+    type: http
+    url: "__RULEHUB_SUB_URL__"
+    interval: 3600
+    path: ./proxyProviders/Full.yaml
+    health-check:
+      enable: true
+      interval: 600
+      url: http://www.gstatic.com/generate_204
+
+proxy-groups:
+  - name: Meta
+    type: select
+    proxies:
+      - US
+      - JP
+      - SG
+      - TW
+  - name: Google
+    type: select
+    proxies:
+      - US
+      - TW
+      - JP
+      - SG
+  - name: X
+    type: select
+    proxies:
+      - US
+      - JP
+      - SG
+      - TW
+  - name: OpenAI
+    type: select
+    proxies:
+      - JP
+      - US
+      - SG
+      - TW
+  - name: Anthropic
+    type: select
+    proxies:
+      - JP
+      - US
+      - SG
+      - TW
+  - name: Cursor
+    type: select
+    proxies:
+      - JP
+      - US
+      - SG
+      - TW
+  - name: Perplexity
+    type: select
+    proxies:
+      - JP
+      - US
+      - SG
+      - TW
+  - name: GitHub
+    type: select
+    proxies:
+      - JP
+      - US
+      - SG
+      - TW
+  - name: Binance
+    type: select
+    proxies:
+      - TW
+  - name: OKX
+    type: select
+    proxies:
+      - TW
+  - name: Bybit
+    type: select
+    proxies:
+      - TW
+  - name: RedotPay
+    type: select
+    proxies:
+      - TW
+      - HK
+  - name: PayPal
+    type: select
+    proxies:
+      - US
+  - name: Telegram
+    type: select
+    proxies:
+      - SG
+      - HK
+      - JP
+      - TW
+      - US
+  - name: Talktone
+    type: select
+    proxies:
+      - US
+  - name: Snap
+    type: select
+    proxies:
+      - HK
+      - TW
+      - SG
+      - JP
+      - US
+  - name: Reddit
+    type: select
+    proxies:
+      - US
+      - JP
+      - SG
+      - TW
+      - HK
+  - name: TikTok
+    type: select
+    proxies:
+      - KR
+      - JP
+      - TW
+      - SG
+      - US
+  - name: Twitch
+    type: select
+    proxies:
+      - JP
+      - TW
+      - SG
+      - US
+  - name: Netflix
+    type: select
+    proxies:
+      - HK
+      - TW
+      - JP
+      - SG
+      - US
+  - name: Disney
+    type: select
+    proxies:
+      - US
+      - HK
+      - TW
+      - JP
+      - SG
+  - name: Spotify
+    type: select
+    proxies:
+      - HK
+      - TW
+      - SG
+      - JP
+      - US
+  - name: Steam
+    type: select
+    proxies:
+      - HK
+      - TW
+      - JP
+      - SG
+      - US
+      - DIRECT
+  - name: Wise
+    type: select
+    proxies:
+      - DIRECT
+      - SG
+      - HK
+      - JP
+      - US
+  - name: Microsoft
+    type: select
+    proxies:
+      - DIRECT
+      - US
+      - JP
+      - SG
+      - TW
+  - name: Apple
+    type: select
+    proxies:
+      - DIRECT
+      - US
+      - JP
+      - SG
+      - TW
+      - HK
+  - name: Bilibili
+    type: select
+    proxies:
+      - DIRECT
+      - HK
+      - TW
+  - name: Duolingo
+    type: select
+    proxies:
+      - DIRECT
+      - US
+      - JP
+      - SG
+      - TW
+      - HK
+  - name: HK
+    type: select
+    use:
+      - Full
+    filter: '(?i)^(?!.*Premium).*(香港|Hong\s*Kong|\bHKG?\b|HK[-_\s\d]|🇭🇰)'
+  - name: JP
+    type: select
+    use:
+      - Full
+    filter: '(?i)^(?!.*Premium).*(日本|Japan|Tokyo|Osaka|\bJPN?\b|JP[-_\s\d]|🇯🇵)'
+  - name: SG
+    type: select
+    use:
+      - Full
+    filter: '(?i)^(?!.*Premium).*(新加坡|狮城|獅城|Singapore|\bSGP?\b|SG[-_\s\d]|\bSp[-_\s\d]|🇸🇬)'
+  - name: TW
+    type: select
+    use:
+      - Full
+    filter: '(?i).*(台湾|台灣|Taiwan|Taipei|\bTWN?\b|TW[-_\s\d]|🇹🇼)'
+  - name: US
+    type: select
+    use:
+      - Full
+    filter: '(?i)^(?!.*Premium).*(美国|美國|United\s*States|Los\s*Angeles|San\s*Jose|Seattle|New\s*York|\bUSA?\b|US[-_\s\d]|🇺🇸)'
+  - name: KR
+    type: select
+    use:
+      - Full
+    filter: '(?i)^(?!.*Premium).*(韩国|韓國|Korea|Seoul|\bKOR\b|\bKR\b|KR[-_\s\d]|\bKa[-_\s\d]|🇰🇷)'
+  - name: Proxies
+    type: url-test
+    use:
+      - Full
+    filter: '(?i)^(?!.*(Premium|\d+\s*GB?\b|Expire|Traffic|剩余|到期|套餐|重置|Russia|俄罗斯|俄羅斯|Turkey|土耳其|🇷🇺|🇹🇷)).*$'
+    url: 'https://www.gstatic.com/generate_204'
+    interval: 300
+    tolerance: 50
+  - name: Final
+    type: select
+    proxies:
+      - Proxies
+      - DIRECT
+
+rules:
+  # 0. 路由器 WebUI 实时自定义规则（免开 Clash 热生效，优先级最高）
+  - RULE-SET,Local_Direct,DIRECT
+  - RULE-SET,Local_Proxy,Proxies
+  - RULE-SET,Local_Reject,REJECT
+
+  # 1. 本地 / 私有自定义规则
+  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+  - RULE-SET,Direct_Custom,DIRECT
+
+  # 2. 系统内置与广告/隐私拦截
+  - RULE-SET,Reject_Domain,REJECT
+  - RULE-SET,Reject_NonIP,REJECT
+  - RULE-SET,Reject_Drop,REJECT-DROP
+  - RULE-SET,Talkatone_Reject,REJECT
+
+  # 3. 通用直连与 Duolingo
+  - RULE-SET,Direct,DIRECT
+  - RULE-SET,Duolingo,Duolingo
+
+  # 4. 路由器端丢弃 OpenAI 的 QUIC(UDP/443)，强制回落 HTTP/2
+  - AND,((NETWORK,UDP),(DST-PORT,443),(DOMAIN-SUFFIX,openai.com)),REJECT
+  - AND,((NETWORK,UDP),(DST-PORT,443),(DOMAIN-SUFFIX,chatgpt.com)),REJECT
+  - AND,((NETWORK,UDP),(DST-PORT,443),(DOMAIN-SUFFIX,oaistatic.com)),REJECT
+  - AND,((NETWORK,UDP),(DST-PORT,443),(DOMAIN-SUFFIX,oaiusercontent.com)),REJECT
+
+  # 5. 按母公司 / 集团独立隔离分流（零跨公司串流）
+  - RULE-SET,Meta,Meta
+  - RULE-SET,Google,Google
+  - RULE-SET,X,X
+  - RULE-SET,OpenAI,OpenAI
+  - RULE-SET,Anthropic,Anthropic
+  - RULE-SET,Cursor,Cursor
+  - RULE-SET,Perplexity,Perplexity
+  - RULE-SET,GitHub,GitHub
+  - RULE-SET,Microsoft_CDN,DIRECT
+  - RULE-SET,Steam,Steam
+  - RULE-SET,Microsoft,Microsoft
+  - RULE-SET,Binance,Binance
+  - RULE-SET,OKX,OKX
+  - RULE-SET,Bybit,Bybit
+  - RULE-SET,RedotPay,RedotPay
+  - RULE-SET,Talkatone,Talktone
+  - RULE-SET,Snap,Snap
+  - RULE-SET,Reddit,Reddit
+  - RULE-SET,TikTok,TikTok
+  - RULE-SET,Twitch,Twitch
+  - RULE-SET,Netflix,Netflix
+  - RULE-SET,Disney,Disney
+  - RULE-SET,Spotify,Spotify
+  - RULE-SET,Telegram_NonIP,Telegram
+  - RULE-SET,PayPal,PayPal
+  - RULE-SET,Wise,Wise
+  - RULE-SET,Apple_CN,DIRECT
+  - RULE-SET,Apple,Apple
+  - RULE-SET,Bilibili,Bilibili
+
+  # 6. 全局与国内 Non-IP
+  - RULE-SET,Global,Proxies
+  - RULE-SET,LAN_NonIP,DIRECT
+  - RULE-SET,Domestic,DIRECT
+  - RULE-SET,Domestic_CDN,DIRECT
+
+  # 7. IP / LAN / GEOIP 层（严格置于所有 Non-IP 之后，防止本地 DNS 泄漏）
+  - RULE-SET,Reject_IP,REJECT-DROP,no-resolve
+  - RULE-SET,Telegram_IP,Telegram,no-resolve
+  - GEOIP,LAN,DIRECT,no-resolve
+  - RULE-SET,Domestic_IP,DIRECT,no-resolve
+  - RULE-SET,ChinaIP,DIRECT
+  - GEOIP,CN,DIRECT
+  - IP-CIDR,17.0.0.0/8,Apple,no-resolve
+  - MATCH,Final
+
+rule-providers:
+  Local_Direct:
+    type: http
+    behavior: classical
+    format: text
+    interval: 300
+    path: ./rules/rulehub/Local_Direct.list
+    url: "__RULEHUB_LOCAL_BASE__/Local_Direct.list"
+  Local_Proxy:
+    type: http
+    behavior: classical
+    format: text
+    interval: 300
+    path: ./rules/rulehub/Local_Proxy.list
+    url: "__RULEHUB_LOCAL_BASE__/Local_Proxy.list"
+  Local_Reject:
+    type: http
+    behavior: classical
+    format: text
+    interval: 300
+    path: ./rules/rulehub/Local_Reject.list
+    url: "__RULEHUB_LOCAL_BASE__/Local_Reject.list"
+  Bybit:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Bybit.list
+    url: "__RULEHUB_RULE_BASE__/Bybit.list"
+  RedotPay:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/RedotPay.list
+    url: "__RULEHUB_RULE_BASE__/RedotPay.list"
+  Direct_Custom:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Direct_Custom.list
+    url: "__RULEHUB_RULE_BASE__/Direct_Custom.list"
+  Reject_Domain:
+    type: http
+    behavior: domain
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Reject_Domain.list
+    url: "__RULEHUB_RULE_BASE__/Reject_Domain.list"
+  Reject_NonIP:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Reject_NonIP.list
+    url: "__RULEHUB_RULE_BASE__/Reject_NonIP.list"
+  Reject_Drop:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Reject_Drop.list
+    url: "__RULEHUB_RULE_BASE__/Reject_Drop.list"
+  Reject_IP:
+    type: http
+    behavior: ipcidr
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Reject_IP.list
+    url: "__RULEHUB_RULE_BASE__/Reject_IP.list"
+  Talkatone_Reject:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Talkatone_Reject.list
+    url: "__RULEHUB_RULE_BASE__/Talkatone_Reject.list"
+  Direct:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Direct.list
+    url: "__RULEHUB_RULE_BASE__/Direct.list"
+  Duolingo:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Duolingo.list
+    url: "__RULEHUB_RULE_BASE__/Duolingo.list"
+  Meta:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Meta.list
+    url: "__RULEHUB_RULE_BASE__/Meta.list"
+  Google:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Google.list
+    url: "__RULEHUB_RULE_BASE__/Google.list"
+  X:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/X.list
+    url: "__RULEHUB_RULE_BASE__/X.list"
+  OpenAI:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/OpenAI.list
+    url: "__RULEHUB_RULE_BASE__/OpenAI.list"
+  Anthropic:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Anthropic.list
+    url: "__RULEHUB_RULE_BASE__/Anthropic.list"
+  Cursor:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Cursor.list
+    url: "__RULEHUB_RULE_BASE__/Cursor.list"
+  Perplexity:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Perplexity.list
+    url: "__RULEHUB_RULE_BASE__/Perplexity.list"
+  GitHub:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/GitHub.list
+    url: "__RULEHUB_RULE_BASE__/GitHub.list"
+  Microsoft_CDN:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Microsoft_CDN.list
+    url: "__RULEHUB_RULE_BASE__/Microsoft_CDN.list"
+  Microsoft:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Microsoft.list
+    url: "__RULEHUB_RULE_BASE__/Microsoft.list"
+  Binance:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Binance.list
+    url: "__RULEHUB_RULE_BASE__/Binance.list"
+  OKX:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/OKX.list
+    url: "__RULEHUB_RULE_BASE__/OKX.list"
+  Talkatone:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Talkatone.list
+    url: "__RULEHUB_RULE_BASE__/Talkatone.list"
+  Snap:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Snap.list
+    url: "__RULEHUB_RULE_BASE__/Snap.list"
+  Reddit:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Reddit.list
+    url: "__RULEHUB_RULE_BASE__/Reddit.list"
+  Twitch:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Twitch.list
+    url: "__RULEHUB_RULE_BASE__/Twitch.list"
+  TikTok:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/TikTok.list
+    url: "__RULEHUB_RULE_BASE__/TikTok.list"
+  Netflix:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Netflix.list
+    url: "__RULEHUB_RULE_BASE__/Netflix.list"
+  Disney:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Disney.list
+    url: "__RULEHUB_RULE_BASE__/Disney.list"
+  Spotify:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Spotify.list
+    url: "__RULEHUB_RULE_BASE__/Spotify.list"
+  Telegram_NonIP:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Telegram_NonIP.list
+    url: "__RULEHUB_RULE_BASE__/Telegram_NonIP.list"
+  Telegram_IP:
+    type: http
+    behavior: ipcidr
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Telegram_IP.list
+    url: "__RULEHUB_RULE_BASE__/Telegram_IP.list"
+  Apple_CN:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Apple_CN.list
+    url: "__RULEHUB_RULE_BASE__/Apple_CN.list"
+  Apple:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Apple.list
+    url: "__RULEHUB_RULE_BASE__/Apple.list"
+  Bilibili:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Bilibili.list
+    url: "__RULEHUB_RULE_BASE__/Bilibili.list"
+  Steam:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Steam.list
+    url: "__RULEHUB_RULE_BASE__/Steam.list"
+  PayPal:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/PayPal.list
+    url: "__RULEHUB_RULE_BASE__/PayPal.list"
+  Wise:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Wise.list
+    url: "__RULEHUB_RULE_BASE__/Wise.list"
+  Global:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Global.list
+    url: "__RULEHUB_RULE_BASE__/Global.list"
+  LAN_NonIP:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/LAN_NonIP.list
+    url: "__RULEHUB_RULE_BASE__/LAN_NonIP.list"
+  Domestic:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Domestic.list
+    url: "__RULEHUB_RULE_BASE__/Domestic.list"
+  Domestic_CDN:
+    type: http
+    behavior: classical
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Domestic_CDN.list
+    url: "__RULEHUB_RULE_BASE__/Domestic_CDN.list"
+  Domestic_IP:
+    type: http
+    behavior: ipcidr
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/Domestic_IP.list
+    url: "__RULEHUB_RULE_BASE__/Domestic_IP.list"
+  ChinaIP:
+    type: http
+    behavior: ipcidr
+    format: text
+    interval: 86400
+    path: ./rules/rulehub/ChinaIP.list
+    url: "__RULEHUB_RULE_BASE__/ChinaIP.list"
+
+port: 3333
+socks-port: 23456
+redir-port: 23457
+allow-lan: true
+mode: rule
+log-level: error
+external-controller: __RULEHUB_MC_API__
+experimental:
+  ignore-resolve-fail: true
+external-ui: dashboard
+secret: "__RULEHUB_MC_SECRET__"
+profile:
+  store-selected: true
+  store-fake-ip: false
+geodata-mode: true
+geox-url:
+  geoip: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip-lite.dat"
+  geosite: "https://testingcf.jsdelivr.net/gh/flyhigherpi/merlinclash_clash_related@refs/heads/master/geosite/geosite.dat"
+  asn: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/GeoLite2-ASN.mmdb"
+ipv6: false
+unified-delay: true
+
+hosts:
+  services.googleapis.cn: 74.125.193.94
+  time.android.com: 203.107.6.88
+  ipv6.msftconnecttest.com: 2a01:111:2003::52 # 勿删
+  www.msftconnecttest.com: 13.107.4.52 # 勿删
+
+routing-mark: 255
+
+dns:
+  enable: true
+  ipv6: false
+  listen: :23453
+  default-nameserver:
+    - 223.5.5.5
+    - 8.8.8.8
+  proxy-server-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+  enhanced-mode: redir-host
+  nameserver:
+    - https://223.5.5.5/dns-query
+    - tls://101.101.101.101:853
+    - https://1.12.12.12/dns-query
+  fallback:
+    - https://public.dns.iij.jp/dns-query
+    - tcp://208.67.222.222:443
+    - tls://dns.google
+  fallback-filter:
+    geoip: true
+    ipcidr:
+      - 240.0.0.0/4
+    domain:
+      - '+.netflix.com.edgesuite.net'
+      - '+.fast.com'
+      - '+.netflix.com'
+      - '+.netflix.net'
+      - '+.netflixdnstest0.com'
+      - '+.netflixdnstest1.com'
+      - '+.netflixdnstest2.com'
+      - '+.netflixdnstest3.com'
+      - '+.netflixdnstest4.com'
+      - '+.netflixdnstest5.com'
+      - '+.netflixdnstest6.com'
+      - '+.netflixdnstest7.com'
+      - '+.netflixdnstest8.com'
+      - '+.netflixdnstest9.com'
+      - '+.nflxext.com'
+      - '+.nflximg.com'
+      - '+.nflximg.net'
+      - '+.nflxso.net'
+      - '+.nflxvideo.net'
+      - '+.linkedin.com'
+      - '+.licdn.com'
+      - '+.renzhe.cloud'
+      - '+.nivod4.tv'
+      - '+.cloudflare.com'
+      - '+.onetrust.com'
+      - '+.plausible.io'
+      - '+.recaptcha.net'
+      - '+.biggggg.com'
+
+tproxy: true
+tproxy-port: 23458
