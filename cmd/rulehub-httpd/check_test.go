@@ -238,3 +238,32 @@ func TestResolveBarkConfigFileFallback(t *testing.T) {
 		t.Fatal("expected explicit flag=false to win")
 	}
 }
+
+func TestCheckDiskYAMLHealthDetectsDuplicatesAndHeadCollision(t *testing.T) {
+	dir := t.TempDir()
+	active := filepath.Join(dir, "yaml_use", "test.yaml")
+	startup := filepath.Join(dir, "yaml_bak", "test.yaml")
+	head := filepath.Join(dir, "yaml_basic", "head.yaml")
+
+	_ = atomicWriteText(head, "profile:\n  store-fake-ip: true\n")
+	_ = atomicWriteText(active, "port: 7890\nprofile:\n  store-fake-ip: true\nrules:\n  - MATCH,DIRECT\n")
+	_ = atomicWriteText(startup, "port: 7890\nrules:\n  - MATCH,DIRECT\n")
+
+	fails, warns := checkDiskYAMLHealth(active, startup, head)
+	if len(fails) != 0 || len(warns) != 0 {
+		t.Fatalf("expected clean disk YAML, got fails=%v warns=%v", fails, warns)
+	}
+
+	_ = atomicWriteText(active, "profile:\n  store-fake-ip: false\nrules:\n  - MATCH,DIRECT\nprofile:\n  store-fake-ip: true\n")
+	fails, _ = checkDiskYAMLHealth(active, startup, head)
+	if len(fails) != 1 || !strings.Contains(fails[0], "active YAML") {
+		t.Fatalf("expected duplicate active YAML fail, got %v", fails)
+	}
+
+	_ = atomicWriteText(active, "port: 7890\nprofile:\n  store-fake-ip: true\nrules:\n  - MATCH,DIRECT\n")
+	_ = atomicWriteText(startup, "profile:\n  store-fake-ip: false\nrules:\n  - MATCH,DIRECT\n")
+	fails, _ = checkDiskYAMLHealth(active, startup, head)
+	if len(fails) != 1 || !strings.Contains(fails[0], "head.yaml") {
+		t.Fatalf("expected head.yaml collision fail, got %v", fails)
+	}
+}

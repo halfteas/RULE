@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -314,5 +315,111 @@ func TestDetectLayoutDetectsMissingGroups(t *testing.T) {
 	delete(proxies, "RedotPay")
 	if got := detectLayout(providers, expectedProviders, proxies, expectedGroups); got != "RULEHUB_OUTDATED" {
 		t.Fatalf("expected RULEHUB_OUTDATED when a proxy-group is missing, got %s", got)
+	}
+}
+
+func TestCheckDuplicateTopLevelKeysAndHeadOverlap(t *testing.T) {
+	dupYAML := "port: 7890\nprofile:\n  store-selected: false\nrules:\n  - MATCH,DIRECT\nprofile:\n  store-fake-ip: true\n"
+	dups := checkDuplicateTopLevelKeys(dupYAML)
+	if !reflect.DeepEqual(dups, []string{"profile"}) {
+		t.Fatalf("expected duplicate [profile], got %v", dups)
+	}
+
+	base := "proxy-providers:\n  Full:\n    type: http\nprofile:\n  store-selected: false\ndns:\n  enable: true\n"
+	head := "profile:\n  store-fake-ip: true\ndns:\n  enable: true\n"
+	overlaps := findTopLevelKeyOverlaps(base, head)
+	if !reflect.DeepEqual(overlaps, []string{"dns", "profile"}) {
+		t.Fatalf("expected overlaps [dns profile], got %v", overlaps)
+	}
+
+	cleaned, removed := stripTopLevelKeys(base, map[string]bool{"profile": true})
+	if !reflect.DeepEqual(removed, []string{"profile"}) {
+		t.Fatalf("expected removed [profile], got %v", removed)
+	}
+	if strings.Contains(cleaned, "\nprofile:") || strings.HasPrefix(cleaned, "profile:") {
+		t.Fatalf("profile section should be stripped:\n%s", cleaned)
+	}
+	if rem := findTopLevelKeyOverlaps(cleaned, head); !reflect.DeepEqual(rem, []string{"dns"}) {
+		t.Fatalf("expected remaining overlap [dns], got %v", rem)
+	}
+}
+
+func TestBuildCandidateStartupRejectsHeadOverlap(t *testing.T) {
+	dir := t.TempDir()
+	distDir := filepath.Join("..", "..", "dist")
+	ruleLines, behaviors, targets, err := parseTemplateRulesAndProviders(distDir)
+	if err != nil {
+		t.Fatalf("parseTemplateRulesAndProviders: %v", err)
+	}
+	headPath := filepath.Join(dir, "yaml_basic", "head.yaml")
+	if err := atomicWriteText(headPath, "profile:\n  store-fake-ip: true\ndns:\n  enable: true\n"); err != nil {
+		t.Fatal(err)
+	}
+	startupPath := filepath.Join(dir, "yaml_bak", "active_profile.yaml")
+	cleanSrc := "port: 7890\nprofile:\n  store-selected: true\nproxy-providers:\n  Full:\n    type: http\n    url: https://example.invalid/sub\nrules:\n  - MATCH,DIRECT\n"
+	if err := atomicWriteText(startupPath, cleanSrc); err != nil {
+		t.Fatal(err)
+	}
+	c := &migrateConfig{startupYAML: startupPath, distDir: distDir}
+	if _, err := buildCandidateStartup(c, nil, ruleLines, behaviors, targets); err != nil {
+		t.Fatalf("expected clean startup with profile stripped to pass head.yaml check, got: %v", err)
+	}
+
+	overlapSrc := "port: 7890\ndns:\n  enable: true\nproxy-providers:\n  Full:\n    type: http\n    url: https://example.invalid/sub\nrules:\n  - MATCH,DIRECT\n"
+	if err := atomicWriteText(startupPath, overlapSrc); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := buildCandidateStartup(c, nil, ruleLines, behaviors, targets); err == nil || !strings.Contains(err.Error(), "dns") {
+		t.Fatalf("expected overlap error mentioning dns, got: %v", err)
+	}
+}
+
+func TestSanitizeStartupStripsProfileAndDryRun(t *testing.T) {
+	dir := t.TempDir()
+	headPath := filepath.Join(dir, "yaml_basic", "head.yaml")
+	if err := atomicWriteText(headPath, "profile:\n  store-fake-ip: true\n"); err != nil {
+		t.Fatal(err)
+	}
+	startupPath := filepath.Join(dir, "yaml_bak", "NX_TEST.yaml")
+	orig := "port: 7890\nprofile:\n  store-selected: false\n  store-fake-ip: false\nrules:\n  - MATCH,DIRECT\n"
+	if err := atomicWriteText(startupPath, orig); err != nil {
+		t.Fatal(err)
+	}
+	cDry := &migrateConfig{
+		startupYAML: startupPath,
+		backupDir:   filepath.Join(dir, "backup"),
+		dryRun:      true,
+	}
+	resDry, err := cmdSanitizeStartup(cDry)
+	if err != nil {
+		t.Fatalf("dry-run sanitize failed: %v", err)
+	}
+	if changed, _ := resDry["changed"].(bool); !changed {
+		t.Fatalf("expected dry-run changed=true, got %v", resDry)
+	}
+	gotAfterDry, _ := os.ReadFile(startupPath)
+	if string(gotAfterDry) != orig {
+		t.Fatal("dry-run must not modify startup_yaml")
+	}
+
+	cApply := &migrateConfig{
+		startupYAML: startupPath,
+		backupDir:   filepath.Join(dir, "backup"),
+		dryRun:      false,
+	}
+	resApply, err := cmdSanitizeStartup(cApply)
+	if err != nil {
+		t.Fatalf("apply sanitize failed: %v", err)
+	}
+	if changed, _ := resApply["changed"].(bool); !changed {
+		t.Fatalf("expected apply changed=true, got %v", resApply)
+	}
+	bak, err := os.ReadFile(startupPath + ".pre_sanitize.bak")
+	if err != nil || string(bak) != orig {
+		t.Fatalf("expected .pre_sanitize.bak matching original, err=%v", err)
+	}
+	after, _ := os.ReadFile(startupPath)
+	if strings.Contains(string(after), "profile:") {
+		t.Fatalf("expected profile: removed after sanitize:\n%s", string(after))
 	}
 }

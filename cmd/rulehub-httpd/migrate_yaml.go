@@ -226,6 +226,71 @@ func getProxyProviderNames(sections []yamlSection) []string {
 	return names
 }
 
+func checkDuplicateTopLevelKeys(text string) []string {
+	_, sections := splitTopLevelSections(text)
+	counts := map[string]int{}
+	for _, sec := range sections {
+		counts[sec.key]++
+	}
+	var dups []string
+	for k, n := range counts {
+		if n > 1 {
+			dups = append(dups, k)
+		}
+	}
+	sort.Strings(dups)
+	return dups
+}
+
+func findTopLevelKeyOverlaps(baseText, headText string) []string {
+	_, baseSecs := splitTopLevelSections(baseText)
+	_, headSecs := splitTopLevelSections(headText)
+	headKeys := map[string]bool{}
+	for _, sec := range headSecs {
+		headKeys[sec.key] = true
+	}
+	seen := map[string]bool{}
+	var overlaps []string
+	for _, sec := range baseSecs {
+		if headKeys[sec.key] && !seen[sec.key] {
+			seen[sec.key] = true
+			overlaps = append(overlaps, sec.key)
+		}
+	}
+	sort.Strings(overlaps)
+	return overlaps
+}
+
+func stripTopLevelKeys(text string, dropKeys map[string]bool) (string, []string) {
+	preamble, sections := splitTopLevelSections(text)
+	out := append([]string{}, preamble...)
+	seen := map[string]bool{}
+	var removed []string
+	for _, sec := range sections {
+		if dropKeys[sec.key] {
+			if !seen[sec.key] {
+				seen[sec.key] = true
+				removed = append(removed, sec.key)
+			}
+			continue
+		}
+		out = append(out, sec.lines...)
+	}
+	sort.Strings(removed)
+	return strings.TrimRight(strings.Join(out, "\n"), "\n") + "\n", removed
+}
+
+func resolveMagicCatlingHeadYAML(startupYAML string) string {
+	if startupYAML == "" {
+		return ""
+	}
+	cand := filepath.Join(filepath.Dir(filepath.Dir(startupYAML)), "yaml_basic", "head.yaml")
+	if isRegularNonSymlink(cand) {
+		return cand
+	}
+	return ""
+}
+
 func renderProfileSection(existing []string, storeSelected bool) []string {
 	val := "false"
 	if storeSelected {
@@ -698,7 +763,11 @@ func buildMigratedYAML(
 	out = append(out, pgLines...)
 	out = append(out, rulesBlock...)
 	out = append(out, rpLines...)
-	return strings.TrimRight(strings.Join(out, "\n"), "\n") + "\n", groupTypes, usedFilters, groupDefaults, nil
+	result := strings.TrimRight(strings.Join(out, "\n"), "\n") + "\n"
+	if dups := checkDuplicateTopLevelKeys(result); len(dups) > 0 {
+		return "", nil, nil, nil, fmt.Errorf("generated YAML has duplicate top-level keys: %s", strings.Join(dups, ", "))
+	}
+	return result, groupTypes, usedFilters, groupDefaults, nil
 }
 
 func readJSONFile(path string, out any) error {

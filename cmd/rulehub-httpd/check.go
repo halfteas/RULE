@@ -79,6 +79,9 @@ type checkConfig struct {
 	notify          bool
 	syncError       string
 	retryDelay      time.Duration
+	activeYAML      string
+	startupYAML     string
+	headYAML        string
 }
 
 type statusRuleEntry struct {
@@ -541,6 +544,45 @@ func probeGroupNodeDelay(client *controllerClient, group, node string) (int, err
 	return d, nil
 }
 
+func checkDiskYAMLHealth(activeYAML, startupYAML, headYAML string) (fails []string, warns []string) {
+	if activeYAML != "" && isRegularNonSymlink(activeYAML) {
+		if aBytes, err := os.ReadFile(activeYAML); err == nil {
+			if dups := checkDuplicateTopLevelKeys(string(aBytes)); len(dups) > 0 {
+				fails = append(fails, "磁盘 active YAML 存在重复顶层键: "+strings.Join(dups, ", "))
+			}
+		}
+	}
+	if startupYAML != "" && isRegularNonSymlink(startupYAML) {
+		stBytes, err := os.ReadFile(startupYAML)
+		if err == nil {
+			stText := string(stBytes)
+			if dups := checkDuplicateTopLevelKeys(stText); len(dups) > 0 {
+				fails = append(fails, "磁盘 yaml_bak 存在重复顶层键: "+strings.Join(dups, ", "))
+			}
+			hPath := headYAML
+			if hPath == "" {
+				hPath = resolveMagicCatlingHeadYAML(startupYAML)
+			}
+			if hPath != "" && isRegularNonSymlink(hPath) {
+				if hb, herr := os.ReadFile(hPath); herr == nil {
+					if overlaps := findTopLevelKeyOverlaps(stText, string(hb)); len(overlaps) > 0 {
+						fails = append(fails, "yaml_bak 与 Magic Catling head.yaml 存在顶层键冲突（重启将导致 Mihomo 崩溃）: "+strings.Join(overlaps, ", "))
+					}
+				}
+			} else {
+				_, stSecs := splitTopLevelSections(stText)
+				for _, sec := range stSecs {
+					if sec.key == "profile" {
+						warns = append(warns, "yaml_bak 包含顶层 profile: 段，若 Magic Catling head.yaml 同时定义 profile: 可能导致重启失败")
+						break
+					}
+				}
+			}
+		}
+	}
+	return fails, warns
+}
+
 func runHealthCheck(cfg checkConfig) checkReport {
 	now := time.Now().In(resolveLocalLocation("/etc/TZ"))
 	rep := checkReport{
@@ -560,6 +602,11 @@ func runHealthCheck(cfg checkConfig) checkReport {
 	rep.BuiltAt = builtAt
 	fails = append(fails, stFails...)
 	warns = append(warns, stWarns...)
+
+	// 2b. Disk reboot safety (duplicate top-level keys & yaml_bak vs head.yaml collision)
+	diskFails, diskWarns := checkDiskYAMLHealth(cfg.activeYAML, cfg.startupYAML, cfg.headYAML)
+	fails = append(fails, diskFails...)
+	warns = append(warns, diskWarns...)
 
 	// 3. Mihomo API inspection
 	client := newControllerClient(cfg.controller, cfg.secret)
@@ -888,6 +935,14 @@ func runCheckCLI(args []string) int {
 	bark := resolveBarkURL(*barkURL, env)
 	wk := resolveBarkWeekly(*weekly, env)
 
+	_, _, detYAML := detectLiveMihomoProcess()
+	activeYAML := strings.TrimSpace(detYAML)
+	if activeYAML == "" {
+		activeYAML = strings.TrimSpace(env["RH_MC_YAML"])
+	}
+	startupYAML := resolveAutoStartupYAML(activeYAML)
+	headYAML := resolveMagicCatlingHeadYAML(startupYAML)
+
 	rep := runHealthCheck(checkConfig{
 		distDir:         dDir,
 		storageDir:      stDir,
@@ -899,6 +954,9 @@ func runCheckCLI(args []string) int {
 		notify:          *notify,
 		syncError:       *syncErr,
 		retryDelay:      5 * time.Second,
+		activeYAML:      activeYAML,
+		startupYAML:     startupYAML,
+		headYAML:        headYAML,
 	})
 	emitMigrateJSON(os.Stdout, rep)
 	if rep.Level == "FAIL" {

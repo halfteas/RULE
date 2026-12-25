@@ -731,6 +731,18 @@ func buildCandidateStartup(c *migrateConfig, spec *routingSpec, ruleLines []stri
 	if err != nil {
 		return "", fmt.Errorf("failed to build candidate startup_yaml: %w", err)
 	}
+	if dups := checkDuplicateTopLevelKeys(candidate); len(dups) > 0 {
+		return "", fmt.Errorf("candidate startup_yaml has duplicate top-level keys: %s", strings.Join(dups, ", "))
+	}
+	if headPath := resolveMagicCatlingHeadYAML(c.startupYAML); headPath != "" {
+		headBytes, herr := os.ReadFile(headPath)
+		if herr != nil {
+			return "", fmt.Errorf("failed to read Magic Catling head.yaml (%s): %w", headPath, herr)
+		}
+		if overlaps := findTopLevelKeyOverlaps(candidate, string(headBytes)); len(overlaps) > 0 {
+			return "", fmt.Errorf("candidate startup_yaml overlaps with Magic Catling head.yaml keys: %s", strings.Join(overlaps, ", "))
+		}
+	}
 	return candidate, nil
 }
 
@@ -824,12 +836,35 @@ func cmdMigrate(c *migrateConfig) (map[string]any, error) {
 	if !okT {
 		return nil, fmt.Errorf("mihomo -t failed on candidate YAML:\n%s", tOut)
 	}
+	startupHeadChecked := false
+	if candidateStartupYAML != "" {
+		if headPath := resolveMagicCatlingHeadYAML(c.startupYAML); headPath != "" {
+			headBytes, herr := os.ReadFile(headPath)
+			if herr != nil {
+				return nil, fmt.Errorf("failed to read Magic Catling head.yaml (%s): %w", headPath, herr)
+			}
+			mergedText := strings.TrimRight(candidateStartupYAML, "\n") + "\n" + string(headBytes)
+			if dups := checkDuplicateTopLevelKeys(mergedText); len(dups) > 0 {
+				return nil, fmt.Errorf("simulated startup_yaml + head.yaml merge has duplicate top-level keys: %s", strings.Join(dups, ", "))
+			}
+			stageMerged := filepath.Join(c.backupDir, "stage_startup_merged.yaml")
+			if err := atomicWriteText(stageMerged, mergedText); err != nil {
+				return nil, err
+			}
+			okM, _, mOut := runMihomoTest(c.mihomoBin, c.workdir, stageMerged)
+			if !okM {
+				return nil, fmt.Errorf("mihomo -t failed on simulated startup_yaml + head.yaml merge:\n%s", mOut)
+			}
+			startupHeadChecked = true
+		}
+	}
 	if c.dryRun {
 		return map[string]any{
-			"ok":               true,
-			"dry_run":          true,
-			"validate_ms":      tMS,
-			"providers_target": len(behaviors),
+			"ok":                   true,
+			"dry_run":              true,
+			"validate_ms":          tMS,
+			"providers_target":     len(behaviors),
+			"startup_head_checked": startupHeadChecked,
 			"group_source": func() string {
 				if spec != nil {
 					return "routing_spec"
@@ -920,10 +955,11 @@ func cmdMigrate(c *migrateConfig) (map[string]any, error) {
 		"validate_ms": tMS,
 	})
 	return map[string]any{
-		"ok":              true,
-		"providers":       expectedTotal,
-		"validate_ms":     tMS,
-		"startup_updated": c.startupYAML != "" && candidateStartupYAML != "",
+		"ok":                   true,
+		"providers":            expectedTotal,
+		"validate_ms":          tMS,
+		"startup_updated":      c.startupYAML != "" && candidateStartupYAML != "",
+		"startup_head_checked": startupHeadChecked,
 	}, nil
 }
 
@@ -1027,6 +1063,104 @@ func cmdRollback(c *migrateConfig) (map[string]any, error) {
 	return res, nil
 }
 
+func cmdSanitizeStartup(c *migrateConfig) (map[string]any, error) {
+	lock, err := acquireLock(filepath.Join(c.backupDir, "migrator.lock"))
+	if err != nil {
+		return nil, err
+	}
+	defer lock.release()
+
+	var activeDups []string
+	if c.activeYAML != "" && isRegularNonSymlink(c.activeYAML) {
+		if aBytes, rerr := os.ReadFile(c.activeYAML); rerr == nil {
+			activeDups = checkDuplicateTopLevelKeys(string(aBytes))
+		}
+	}
+	if activeDups == nil {
+		activeDups = []string{}
+	}
+
+	if c.startupYAML == "" || !isRegularNonSymlink(c.startupYAML) {
+		return nil, fmt.Errorf("missing or non-regular startup_yaml: %s", c.startupYAML)
+	}
+	stBytes, err := os.ReadFile(c.startupYAML)
+	if err != nil {
+		return nil, err
+	}
+	stText := string(stBytes)
+
+	headPath := resolveMagicCatlingHeadYAML(c.startupYAML)
+	headText := ""
+	if headPath != "" {
+		hb, herr := os.ReadFile(headPath)
+		if herr != nil {
+			return nil, fmt.Errorf("failed to read Magic Catling head.yaml (%s): %w", headPath, herr)
+		}
+		headText = string(hb)
+	}
+
+	cleaned, removedKeys := stripTopLevelKeys(stText, map[string]bool{"profile": true})
+	if removedKeys == nil {
+		removedKeys = []string{}
+	}
+	if dups := checkDuplicateTopLevelKeys(cleaned); len(dups) > 0 {
+		return nil, fmt.Errorf("startup_yaml still has duplicate top-level keys after sanitization: %s", strings.Join(dups, ", "))
+	}
+
+	var remainingOverlaps []string
+	if headText != "" {
+		remainingOverlaps = findTopLevelKeyOverlaps(cleaned, headText)
+		if len(remainingOverlaps) > 0 {
+			return nil, fmt.Errorf("startup_yaml still overlaps with head.yaml after stripping profile: %s", strings.Join(remainingOverlaps, ", "))
+		}
+	}
+	if remainingOverlaps == nil {
+		remainingOverlaps = []string{}
+	}
+
+	var validatedMS int64
+	if headText != "" && c.mihomoBin != "" && fileExists(c.mihomoBin) {
+		if err := os.MkdirAll(c.backupDir, 0o755); err != nil {
+			return nil, err
+		}
+		mergedText := strings.TrimRight(cleaned, "\n") + "\n" + headText
+		if dups := checkDuplicateTopLevelKeys(mergedText); len(dups) > 0 {
+			return nil, fmt.Errorf("simulated sanitized merge has duplicate top-level keys: %s", strings.Join(dups, ", "))
+		}
+		stageMerged := filepath.Join(c.backupDir, "stage_sanitize_merged.yaml")
+		if err := atomicWriteText(stageMerged, mergedText); err != nil {
+			return nil, err
+		}
+		okM, ms, mOut := runMihomoTest(c.mihomoBin, c.workdir, stageMerged)
+		if !okM {
+			return nil, fmt.Errorf("mihomo -t failed on sanitized startup_yaml + head.yaml merge:\n%s", mOut)
+		}
+		validatedMS = ms
+	}
+
+	changed := cleaned != stText
+	if changed && !c.dryRun {
+		if err := atomicWriteText(c.startupYAML+".pre_sanitize.bak", stText); err != nil {
+			return nil, err
+		}
+		if err := atomicWriteText(c.startupYAML, cleaned); err != nil {
+			return nil, err
+		}
+	}
+
+	return map[string]any{
+		"ok":                     true,
+		"dry_run":                c.dryRun,
+		"startup_yaml":           c.startupYAML,
+		"head_yaml":              headPath,
+		"changed":                changed,
+		"removed_keys":           removedKeys,
+		"remaining_overlaps":     remainingOverlaps,
+		"active_yaml_duplicates": activeDups,
+		"validated_merged_ms":    validatedMS,
+	}, nil
+}
+
 func emitMigrateJSON(w *os.File, v any) {
 	b, _ := json.MarshalIndent(v, "", "  ")
 	_, _ = fmt.Fprintln(w, string(b))
@@ -1034,7 +1168,7 @@ func emitMigrateJSON(w *os.File, v any) {
 
 func runMigrateCLI(args []string) int {
 	if len(args) < 1 {
-		emitMigrateJSON(os.Stderr, map[string]any{"ok": false, "error": "missing action (inspect|migrate|refresh|rollback)"})
+		emitMigrateJSON(os.Stderr, map[string]any{"ok": false, "error": "missing action (inspect|migrate|refresh|rollback|sanitize-startup)"})
 		return 1
 	}
 	action := args[0]
@@ -1140,6 +1274,8 @@ func runMigrateCLI(args []string) int {
 		out, err = cmdRefresh(c)
 	case "rollback":
 		out, err = cmdRollback(c)
+	case "sanitize-startup":
+		out, err = cmdSanitizeStartup(c)
 	default:
 		err = fmt.Errorf("unknown action: %s", action)
 	}
