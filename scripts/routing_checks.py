@@ -1,9 +1,120 @@
 """Read-only checks shared by live verification and the Windows daily monitor."""
 import hashlib
+import ipaddress
 import json
 import re
 from collections import Counter
 from urllib.parse import urlsplit
+
+CORE_APP_HOST_RE = re.compile(
+    r"(?:^|\.)(?:"
+    r"openai\.com|chatgpt\.com|oaistatic\.com|oaiusercontent\.com|"
+    r"x\.com|twitter\.com|twimg\.com|grok\.com|"
+    r"meta\.ai|facebook\.com|fbcdn\.net|instagram\.com|cdninstagram\.com|whatsapp\.com|whatsapp\.net|"
+    r"google\.com|googleapis\.com|gstatic\.com|googlevideo\.com|youtube\.com|ytimg\.com|ggpht\.com|gvt[0-9]\.com|turns\.goog|"
+    r"anthropic\.com|claude\.ai|cursor\.com|cursor\.sh|perplexity\.ai|"
+    r"okx\.com|redotpay\.com|redotpay\.net|binance\.com|bybit\.com|"
+    r"telegram\.org|t\.me|github\.com|githubusercontent\.com"
+    r")$",
+    re.IGNORECASE,
+)
+
+
+def _strip_host_port(raw):
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if "://" in s:
+        s = urlsplit(s).hostname or ""
+    elif s.startswith("["):
+        s = s[1:].split("]", 1)[0]
+    else:
+        s = s.split("/", 1)[0].rsplit(":", 1)[0]
+    return s.strip(".").lower()
+
+
+def _is_ip(host):
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def _audit_traffic_rows(rows, ip_warn_mb=5.0, top_n=8):
+    final_by_host = {}
+    anomalies = []
+    seen_anom = set()
+    final_total = 0
+    ip_thresh = float(ip_warn_mb) * 1024 * 1024
+
+    for host, is_final, is_direct, total_bytes, rule_desc, policy_desc in rows:
+        if not host:
+            continue
+        if is_final:
+            final_total += 1
+            final_by_host[host] = final_by_host.get(host, 0) + total_bytes
+        if host.endswith(".cn"):
+            continue
+        is_core = bool(CORE_APP_HOST_RE.search(host))
+        if is_core and is_final:
+            msg = f"核心应用掉入 Final: {host} (rule={rule_desc}, policy={policy_desc}, bytes={total_bytes})"
+            if ("final", host) not in seen_anom:
+                seen_anom.add(("final", host))
+                anomalies.append(msg)
+        elif is_core and is_direct:
+            msg = f"核心应用误走 DIRECT: {host} (rule={rule_desc}, policy={policy_desc}, bytes={total_bytes})"
+            if ("direct", host) not in seen_anom:
+                seen_anom.add(("direct", host))
+                anomalies.append(msg)
+
+    for host, total_bytes in sorted(final_by_host.items(), key=lambda kv: kv[1], reverse=True):
+        if _is_ip(host) and total_bytes >= ip_thresh:
+            mb = total_bytes / (1024 * 1024)
+            msg = f"大流量裸 IP 掉入 Final: {host} ({mb:.2f} MB)"
+            if ("ip", host) not in seen_anom:
+                seen_anom.add(("ip", host))
+                anomalies.append(msg)
+
+    final_top = [
+        {"host": h, "bytes": b}
+        for h, b in sorted(final_by_host.items(), key=lambda kv: kv[1], reverse=True)[:top_n]
+    ]
+    return {"final_total": final_total, "final_top": final_top, "anomalies": anomalies}
+
+
+def audit_surge_requests(data, ip_warn_mb=5.0):
+    items = data.get("requests", []) if isinstance(data, dict) else (data or [])
+    rows = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        host = _strip_host_port(item.get("remoteHost") or item.get("URL") or "")
+        rule = str(item.get("rule") or "")
+        policy = str(item.get("policyName") or item.get("originalPolicyName") or "")
+        total_bytes = int(item.get("inBytes") or 0) + int(item.get("outBytes") or 0)
+        is_final = rule.upper().startswith("FINAL") or policy.upper() == "FINAL"
+        is_direct = policy.upper() == "DIRECT"
+        rows.append((host, is_final, is_direct, total_bytes, rule, policy))
+    return _audit_traffic_rows(rows, ip_warn_mb=ip_warn_mb)
+
+
+def audit_mihomo_connections(data, ip_warn_mb=5.0):
+    items = data.get("connections", []) if isinstance(data, dict) else (data or [])
+    rows = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        meta = item.get("metadata") or {}
+        host = _strip_host_port(meta.get("host") or meta.get("destinationIP") or "")
+        rule = str(item.get("rule") or "")
+        chains = [str(c) for c in (item.get("chains") or [])]
+        policy = chains[-1] if chains else ""
+        total_bytes = int(item.get("upload") or 0) + int(item.get("download") or 0)
+        is_final = rule.upper() == "MATCH" or any(c == "Final" for c in chains)
+        is_direct = bool(chains) and chains[0].upper() == "DIRECT" and policy.upper() == "DIRECT"
+        rows.append((host, is_final, is_direct, total_bytes, rule, policy))
+    return _audit_traffic_rows(rows, ip_warn_mb=ip_warn_mb)
 
 # Each key is a source list. Values exercise first-match behavior, including IP rules.
 PROBES = {

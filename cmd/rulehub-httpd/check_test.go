@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bufio"
+	"crypto/tls"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -376,5 +381,83 @@ func TestComputeBootCheckWait(t *testing.T) {
 				t.Fatalf("computeBootCheckWait(%v) = (%v, %v), want (%v, %v)", tc.uptimeSec, gotWait, gotRun, tc.wantWait, tc.wantRun)
 			}
 		})
+	}
+}
+
+func TestValidateRouteHit(t *testing.T) {
+	if err := validateRouteHit("Google", "US", "RuleSet", "Google", []string{"LA 05", "US", "Google"}); err != nil {
+		t.Fatalf("expected valid hit, got %v", err)
+	}
+	if err := validateRouteHit("OpenAI", "JP", "Match", "", []string{"US", "Final"}); err == nil {
+		t.Fatal("expected Match/Final error")
+	}
+	if err := validateRouteHit("Meta", "US", "GeoIP", "cn", []string{"DIRECT"}); err == nil {
+		t.Fatal("expected missing group error")
+	}
+	if err := validateRouteHit("X", "US", "RuleSet", "X", []string{"JP 24", "JP", "X"}); err == nil {
+		t.Fatal("expected wrong region error")
+	}
+}
+
+func TestProbeMihomoRouteHit(t *testing.T) {
+	targetSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer targetSrv.Close()
+	targetURL, _ := url.Parse(targetSrv.URL)
+
+	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proxyLn.Close()
+	go func() {
+		for {
+			c, err := proxyLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(clientConn net.Conn) {
+				defer clientConn.Close()
+				br := bufio.NewReader(clientConn)
+				_, err := br.ReadString('\n')
+				if err != nil {
+					return
+				}
+				for {
+					ln, err := br.ReadString('\n')
+					if err != nil || ln == "\r\n" || ln == "\n" {
+						break
+					}
+				}
+				up, err := net.DialTimeout("tcp", targetURL.Host, 3*time.Second)
+				if err != nil {
+					return
+				}
+				defer up.Close()
+				_, _ = io.WriteString(clientConn, "HTTP/1.1 200 Connection established\r\n\r\n")
+				go func() { _, _ = io.Copy(up, br) }()
+				_, _ = io.Copy(clientConn, up)
+			}(c)
+		}
+	}()
+
+	mcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"connections":[{"metadata":{"host":"www.google.com"},"rule":"RuleSet","rulePayload":"Google","chains":["LA","US","Google"]}]}`))
+	}))
+	defer mcSrv.Close()
+
+	rule, payload, chains, err := probeMihomoRouteHitWithTLS(
+		"http://"+proxyLn.Addr().String(),
+		newControllerClient(mcSrv.URL, ""),
+		"www.google.com",
+		&tls.Config{InsecureSkipVerify: true},
+	)
+	if err != nil {
+		t.Fatalf("probeMihomoRouteHitWithTLS failed: %v", err)
+	}
+	if err := validateRouteHit("Google", "US", rule, payload, chains); err != nil {
+		t.Fatalf("validateRouteHit failed: %v", err)
 	}
 }

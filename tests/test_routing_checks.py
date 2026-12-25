@@ -164,3 +164,43 @@ class RoutingChecksTest(unittest.TestCase):
                     if selected in apps and selected != name:
                         conflicts.append((platform, host, name, selected))
         self.assertFalse(conflicts, conflicts[:10])
+
+    def test_audit_surge_requests_catches_core_and_heavy_ip_leaks_without_noise(self):
+        reqs = [
+            {"remoteHost": "example-indie-blog.org:443", "rule": "FINAL", "policyName": "US", "inBytes": 4096, "outBytes": 1024},
+            {"remoteHost": "chatgpt.com:443", "rule": "FINAL", "policyName": "US", "inBytes": 2048, "outBytes": 512},
+            {"remoteHost": "www.instagram.com:443", "rule": "RULE-SET Domestic.list", "policyName": "DIRECT", "inBytes": 1024, "outBytes": 512},
+            {"remoteHost": "www.google.com:443", "rule": "RULE-SET Google.list", "policyName": "US", "inBytes": 1024, "outBytes": 512},
+            {"remoteHost": "74.125.247.130:443", "rule": "FINAL", "policyName": "US", "inBytes": 6 * 1024 * 1024, "outBytes": 1024},
+            {"remoteHost": "8.8.8.8:443", "rule": "FINAL", "policyName": "US", "inBytes": 512 * 1024, "outBytes": 1024},
+            {"remoteHost": "google.cn:443", "rule": "RULE-SET Domestic.list", "policyName": "DIRECT", "inBytes": 2048, "outBytes": 1024},
+            {"remoteHost": "x.com:443", "rule": "FINAL", "policyName": "US", "inBytes": 1024, "outBytes": 512},
+            {"remoteHost": "gvt2.com:443", "rule": "FINAL", "policyName": "US", "inBytes": 1024, "outBytes": 512},
+            {"remoteHost": "claude.ai:443", "rule": "FINAL", "policyName": "JP", "inBytes": 1024, "outBytes": 512},
+        ]
+        res = checks.audit_surge_requests({"requests": reqs}, ip_warn_mb=5.0)
+        self.assertEqual(res["final_total"], 7)
+        top_hosts = [item["host"] for item in res["final_top"]]
+        self.assertIn("example-indie-blog.org", top_hosts)
+        joined = "\n".join(res["anomalies"])
+        for must_flag in ("chatgpt.com", "www.instagram.com", "74.125.247.130", "x.com", "gvt2.com", "claude.ai"):
+            self.assertIn(must_flag, joined)
+        for must_ignore in ("example-indie-blog.org", "www.google.com", "8.8.8.8", "google.cn"):
+            self.assertNotIn(must_ignore, joined)
+
+    def test_audit_mihomo_connections_catches_core_and_heavy_ip_leaks(self):
+        conns = [
+            {"metadata": {"host": "small-blog.dev", "destinationIP": "1.2.3.4"}, "rule": "Match", "chains": ["US", "Final"], "upload": 100, "download": 500},
+            {"metadata": {"host": "api.openai.com", "destinationIP": "1.2.3.5"}, "rule": "Match", "chains": ["US", "Final"], "upload": 100, "download": 500},
+            {"metadata": {"host": "www.instagram.com", "destinationIP": "1.2.3.6"}, "rule": "GeoIP", "chains": ["DIRECT"], "upload": 100, "download": 500},
+            {"metadata": {"host": "", "destinationIP": "74.125.247.130"}, "rule": "Match", "chains": ["US", "Final"], "upload": 1000, "download": 6 * 1024 * 1024},
+            {"metadata": {"host": "", "destinationIP": "142.250.1.1"}, "rule": "Match", "chains": ["US", "Final"], "upload": 100, "download": 1000},
+            {"metadata": {"host": "www.google.com", "destinationIP": "142.250.1.2"}, "rule": "RuleSet", "chains": ["US", "Google"], "upload": 100, "download": 500},
+        ]
+        res = checks.audit_mihomo_connections({"connections": conns}, ip_warn_mb=5.0)
+        self.assertEqual(res["final_total"], 4)
+        joined = "\n".join(res["anomalies"])
+        for must_flag in ("api.openai.com", "www.instagram.com", "74.125.247.130"):
+            self.assertIn(must_flag, joined)
+        for must_ignore in ("small-blog.dev", "142.250.1.1", "www.google.com"):
+            self.assertNotIn(must_ignore, joined)

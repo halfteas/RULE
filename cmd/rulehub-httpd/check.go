@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -128,6 +130,7 @@ type checkReport struct {
 	BuiltAt      string            `json:"built_at,omitempty"`
 	RegionDelays map[string]int    `json:"region_delays,omitempty"`
 	ExitLocs     map[string]string `json:"exit_locs,omitempty"`
+	RouteHits    map[string]string `json:"route_hits,omitempty"`
 	RemainGB     float64           `json:"remain_gb,omitempty"`
 	ExpireDays   *int              `json:"expire_days,omitempty"`
 	Notified     bool              `json:"notified"`
@@ -512,6 +515,106 @@ func probeTraceLoc(client *http.Client, targetURL string) (string, string, error
 	return loc, ip, nil
 }
 
+func validateRouteHit(group, wantRegion, rule, payload string, chains []string) error {
+	if strings.EqualFold(rule, "Match") {
+		return fmt.Errorf("落入 Final/Match (rule=%s)", rule)
+	}
+	hasGroup := false
+	hasRegion := false
+	for _, c := range chains {
+		if c == "Final" {
+			return fmt.Errorf("落入 Final/Match (chains=%v)", chains)
+		}
+		if c == group {
+			hasGroup = true
+		}
+		if len(wantRegion) == 2 && c == wantRegion {
+			hasRegion = true
+		}
+	}
+	if !hasGroup {
+		return fmt.Errorf("未命中策略组 %s (rule=%s/%s chains=%v)", group, rule, payload, chains)
+	}
+	if len(wantRegion) == 2 && !hasRegion {
+		return fmt.Errorf("未走预期地区 %s (rule=%s/%s chains=%v)", wantRegion, rule, payload, chains)
+	}
+	return nil
+}
+
+func probeMihomoRouteHit(proxyURL string, mc *controllerClient, host string) (string, string, []string, error) {
+	return probeMihomoRouteHitWithTLS(proxyURL, mc, host, nil)
+}
+
+func probeMihomoRouteHitWithTLS(proxyURL string, mc *controllerClient, host string, tlsCfg *tls.Config) (string, string, []string, error) {
+	pu, err := url.Parse(proxyURL)
+	if err != nil || pu.Host == "" {
+		return "", "", nil, fmt.Errorf("invalid proxy url: %s", proxyURL)
+	}
+	rawConn, err := net.DialTimeout("tcp", pu.Host, 8*time.Second)
+	if err != nil {
+		return "", "", nil, err
+	}
+	_ = rawConn.SetDeadline(time.Now().Add(8 * time.Second))
+	reqStr := fmt.Sprintf("CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\n\r\n", host, host)
+	if _, err := io.WriteString(rawConn, reqStr); err != nil {
+		_ = rawConn.Close()
+		return "", "", nil, err
+	}
+	br := bufio.NewReader(rawConn)
+	statusLine, err := br.ReadString('\n')
+	if err != nil {
+		_ = rawConn.Close()
+		return "", "", nil, err
+	}
+	if !strings.Contains(statusLine, " 200 ") {
+		_ = rawConn.Close()
+		return "", "", nil, fmt.Errorf("CONNECT failed: %s", strings.TrimSpace(statusLine))
+	}
+	for {
+		ln, err := br.ReadString('\n')
+		if err != nil {
+			_ = rawConn.Close()
+			return "", "", nil, err
+		}
+		if ln == "\r\n" || ln == "\n" {
+			break
+		}
+	}
+	cfg := &tls.Config{ServerName: host}
+	if tlsCfg != nil {
+		cfg = tlsCfg.Clone()
+		cfg.ServerName = host
+	}
+	tlsConn := tls.Client(rawConn, cfg)
+	defer tlsConn.Close()
+	if err := tlsConn.Handshake(); err != nil {
+		return "", "", nil, err
+	}
+	var connsWrap struct {
+		Connections []struct {
+			Metadata struct {
+				Host string `json:"host"`
+			} `json:"metadata"`
+			Rule        string   `json:"rule"`
+			RulePayload string   `json:"rulePayload"`
+			Chains      []string `json:"chains"`
+		} `json:"connections"`
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		if _, err := mc.requestJSON("GET", "/connections", nil, &connsWrap); err == nil {
+			for _, c := range connsWrap.Connections {
+				if strings.EqualFold(c.Metadata.Host, host) {
+					return c.Rule, c.RulePayload, c.Chains, nil
+				}
+			}
+		}
+		if attempt < 2 {
+			time.Sleep(80 * time.Millisecond)
+		}
+	}
+	return "", "", nil, fmt.Errorf("connection for %s not found in /connections", host)
+}
+
 func probeHTTPStatus(client *http.Client, targetURL string, allowRedirect bool) (int, error) {
 	req, err := http.NewRequest(http.MethodGet, targetURL, nil)
 	if err != nil {
@@ -591,6 +694,7 @@ func runHealthCheck(cfg checkConfig) checkReport {
 		CheckedAt:    now.Format("2006-01-02 15:04:05"),
 		RegionDelays: map[string]int{},
 		ExitLocs:     map[string]string{},
+		RouteHits:    map[string]string{},
 	}
 	var fails, warns []string
 
@@ -780,6 +884,8 @@ func runHealthCheck(cfg checkConfig) checkReport {
 				{"X", "https://grok.com/cdn-cgi/trace"},
 				{"OpenAI", "https://chatgpt.com/cdn-cgi/trace"},
 				{"OKX", "https://www.okx.com/cdn-cgi/trace"},
+				{"Anthropic", "https://claude.ai/cdn-cgi/trace"},
+				{"Perplexity", "https://www.perplexity.ai/cdn-cgi/trace"},
 			}
 			for _, tc := range traceChecks {
 				want := liveSel[tc.group]
@@ -802,6 +908,41 @@ func runHealthCheck(cfg checkConfig) checkReport {
 				rep.ExitLocs[tc.group] = gotLoc
 				if !strings.EqualFold(gotLoc, want) {
 					fails = append(fails, fmt.Sprintf("%s 出口国家漂移! 预期=%s 实测=%s (IP=%s)", tc.group, want, gotLoc, gotIP))
+				}
+			}
+
+			routeChecks := []struct {
+				group string
+				host  string
+			}{
+				{"OpenAI", "chatgpt.com"},
+				{"X", "x.com"},
+				{"Meta", "www.instagram.com"},
+				{"Google", "www.google.com"},
+				{"Anthropic", "claude.ai"},
+				{"OKX", "www.okx.com"},
+				{"RedotPay", "www.redotpay.com"},
+			}
+			for _, rc := range routeChecks {
+				want := liveSel[rc.group]
+				var rRule, rPayload string
+				var rChains []string
+				err := retryOnce(cfg.retryDelay, func() error {
+					ru, pl, ch, e := probeMihomoRouteHit(cfg.proxyURL, client, rc.host)
+					if e != nil {
+						return e
+					}
+					rRule, rPayload, rChains = ru, pl, ch
+					return nil
+				})
+				if err != nil {
+					warns = append(warns, fmt.Sprintf("%s 分流命中探测超时 (%s): %v", rc.group, rc.host, err))
+					continue
+				}
+				if verr := validateRouteHit(rc.group, want, rRule, rPayload, rChains); verr != nil {
+					fails = append(fails, fmt.Sprintf("%s 分流异常 (%s): %v", rc.group, rc.host, verr))
+				} else {
+					rep.RouteHits[rc.group] = fmt.Sprintf("%s/%s -> %s", rRule, rPayload, want)
 				}
 			}
 
@@ -875,7 +1016,7 @@ func runHealthCheck(cfg checkConfig) checkReport {
 				locInfo := ""
 				if len(rep.ExitLocs) > 0 {
 					var lp []string
-					for _, k := range []string{"X", "OpenAI", "OKX"} {
+					for _, k := range []string{"X", "OpenAI", "OKX", "Anthropic", "Perplexity"} {
 						if v := rep.ExitLocs[k]; v != "" {
 							lp = append(lp, k+"="+v)
 						}
