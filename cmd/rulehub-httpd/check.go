@@ -1155,22 +1155,30 @@ func runBootSelfCheck(cfg bootCheckConfig) bootCheckReport {
 	return rep
 }
 
+func computeBootCheckWait(uptimeSec float64) (time.Duration, bool) {
+	if uptimeSec > 600 {
+		return 0, false
+	}
+	rem := 150.0 - uptimeSec
+	if rem < 60 {
+		rem = 60
+	}
+	return time.Duration(rem) * time.Second, true
+}
+
 func startBootHealthCheck(ctx context.Context, envPath string) {
 	go func() {
 		if fileExists(defaultBootCheckedFile) {
 			return
 		}
-		wait := 90 * time.Second
+		wait := 150 * time.Second
 		if up, ok := readSystemUptimeSec(); ok {
-			if up > 600 {
+			d, shouldRun := computeBootCheckWait(up)
+			if !shouldRun {
 				_ = os.WriteFile(defaultBootCheckedFile, []byte("skip\n"), 0o600)
 				return
 			}
-			rem := 90.0 - up
-			if rem < 15 {
-				rem = 15
-			}
-			wait = time.Duration(rem) * time.Second
+			wait = d
 		}
 		select {
 		case <-ctx.Done():

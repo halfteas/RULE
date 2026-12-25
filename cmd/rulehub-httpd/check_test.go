@@ -356,3 +356,25 @@ func TestRunBootSelfCheckAllStates(t *testing.T) {
 		t.Fatalf("expected pending_alert.json saved on Bark failure, got %+v", repPend)
 	}
 }
+
+func TestComputeBootCheckWait(t *testing.T) {
+	cases := []struct {
+		name      string
+		uptimeSec float64
+		wantWait  time.Duration
+		wantRun   bool
+	}{
+		{"early_boot_58s", 58, 92 * time.Second, true},
+		{"mid_boot_120s", 120, 60 * time.Second, true},
+		{"late_boot_200s", 200, 60 * time.Second, true},
+		{"not_cold_boot_601s", 601, 0, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotWait, gotRun := computeBootCheckWait(tc.uptimeSec)
+			if gotRun != tc.wantRun || gotWait != tc.wantWait {
+				t.Fatalf("computeBootCheckWait(%v) = (%v, %v), want (%v, %v)", tc.uptimeSec, gotWait, gotRun, tc.wantWait, tc.wantRun)
+			}
+		})
+	}
+}
