@@ -1118,7 +1118,7 @@ func cmdSanitizeStartup(c *migrateConfig) (map[string]any, error) {
 		remainingOverlaps = []string{}
 	}
 
-	var validatedMS int64
+	var validatedMS float64
 	if headText != "" && c.mihomoBin != "" && fileExists(c.mihomoBin) {
 		if err := os.MkdirAll(c.backupDir, 0o755); err != nil {
 			return nil, err
