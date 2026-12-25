@@ -1,6 +1,6 @@
 # RuleHub
 
-Automated, single-source rule-set builder for **Surge** and **Mihomo** (44 rulesets), plus the pure-Go router helper binary `cmd/rulehub-httpd` (`v2.4.20`).
+Automated, single-source rule-set builder for **Surge** and **Mihomo** (44 rulesets), plus the pure-Go router helper binary `cmd/rulehub-httpd` (`v2.4.21`).
 
 ## Outputs (`dist/`)
 

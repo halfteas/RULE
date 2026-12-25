@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-const version = "2.4.20"
+const version = "2.4.21"
 
 func runtimeVersion() string {
 	env := loadRuntimeEnv("/tmp/rulehub_env.conf")
@@ -918,6 +918,9 @@ func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "notify" {
 		os.Exit(runNotifyCLI(os.Args[2:]))
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "boot-check" {
+		os.Exit(runBootCheckCLI(os.Args[2:]))
+	}
 	sha256Path := flag.String("sha256", "", "print lowercase hex sha256 of file and exit")
 	b64dInput := flag.String("b64d", "", "decode base64 string (std/url/raw) and exit")
 	fetchURL := flag.String("fetch", "", "fetch URL to -out file and exit")
@@ -972,6 +975,7 @@ func main() {
 	defer cronCancel()
 	startCronScheduler(cronCtx, "/tmp/rulehub_env.conf", *syncScript, cronSt)
 	startPendingAlertFlusher(cronCtx, "/tmp/rulehub_env.conf")
+	startBootHealthCheck(cronCtx, "/tmp/rulehub_env.conf")
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {

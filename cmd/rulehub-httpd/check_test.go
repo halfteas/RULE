@@ -267,3 +267,92 @@ func TestCheckDiskYAMLHealthDetectsDuplicatesAndHeadCollision(t *testing.T) {
 		t.Fatalf("expected head.yaml collision fail, got %v", fails)
 	}
 }
+
+func TestRunBootSelfCheckAllStates(t *testing.T) {
+	dir := t.TempDir()
+	doneFile := filepath.Join(dir, "ks_usb_wan_done")
+	if err := os.WriteFile(doneFile, []byte("ok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var barkHits atomic.Int32
+	var gotLevel string
+	barkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		barkHits.Add(1)
+		var b map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		gotLevel = b["level"]
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer barkSrv.Close()
+
+	mcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"version":"v1.19.34"}`))
+	}))
+	defer mcSrv.Close()
+
+	// 1. Healthy: silent PASS
+	repOK := runBootSelfCheck(bootCheckConfig{
+		storageDir:         dir,
+		controller:         mcSrv.URL,
+		barkURL:            barkSrv.URL + "/KEY",
+		notify:             true,
+		usb2jffsActive:     true,
+		usbWanDoneFile:     doneFile,
+		tailscaleInstalled: true,
+		tailscaleUpFn:      func() bool { return true },
+	})
+	if !repOK.OK || repOK.Level != "PASS" || repOK.Notified || barkHits.Load() != 0 {
+		t.Fatalf("expected silent PASS, got %+v hits=%d", repOK, barkHits.Load())
+	}
+
+	// 2. Degraded: 3 fails + 1 timeSensitive Bark alert
+	deadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	deadURL := deadSrv.URL
+	deadSrv.Close()
+
+	repFail := runBootSelfCheck(bootCheckConfig{
+		storageDir:         dir,
+		controller:         deadURL,
+		barkURL:            barkSrv.URL + "/KEY",
+		notify:             true,
+		usb2jffsActive:     true,
+		usbWanDoneFile:     filepath.Join(dir, "missing_done"),
+		tailscaleInstalled: true,
+		tailscaleUpFn:      func() bool { return false },
+	})
+	if repFail.OK || repFail.Level != "FAIL" || len(repFail.Fails) != 3 || !repFail.Notified || barkHits.Load() != 1 || gotLevel != "timeSensitive" {
+		t.Fatalf("expected 3 fails + 1 timeSensitive Bark, got %+v hits=%d level=%q", repFail, barkHits.Load(), gotLevel)
+	}
+
+	// 3. Non-USB2JFFS & no Tailscale: no false positives
+	repMin := runBootSelfCheck(bootCheckConfig{
+		storageDir:         dir,
+		controller:         mcSrv.URL,
+		notify:             true,
+		usb2jffsActive:     false,
+		tailscaleInstalled: false,
+	})
+	if !repMin.OK || repMin.Level != "PASS" || len(repMin.Fails) != 0 {
+		t.Fatalf("expected minimal env PASS, got %+v", repMin)
+	}
+
+	// 4. Bark unreachable: saves pending_alert.json
+	deadBarkSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	deadBarkURL := deadBarkSrv.URL
+	deadBarkSrv.Close()
+	repPend := runBootSelfCheck(bootCheckConfig{
+		storageDir:         dir,
+		controller:         deadURL,
+		barkURL:            deadBarkURL + "/KEY",
+		notify:             true,
+		usb2jffsActive:     false,
+		tailscaleInstalled: false,
+	})
+	if !repPend.PendingSaved || !fileExists(pendingAlertPath(dir)) {
+		t.Fatalf("expected pending_alert.json saved on Bark failure, got %+v", repPend)
+	}
+}

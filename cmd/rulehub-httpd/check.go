@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -983,5 +985,288 @@ func runNotifyCLI(args []string) int {
 		return 1
 	}
 	emitMigrateJSON(os.Stdout, map[string]any{"ok": true})
+	return 0
+}
+
+const (
+	defaultBootCheckedFile = "/tmp/rulehub_boot_checked"
+	defaultUSBWanDoneFile  = "/tmp/ks_usb_wan_done"
+)
+
+type bootCheckConfig struct {
+	storageDir         string
+	controller         string
+	secret             string
+	proxyURL           string
+	barkURL            string
+	notify             bool
+	usb2jffsActive     bool
+	usbWanDoneFile     string
+	tailscaleInstalled bool
+	tailscaleUpFn      func() bool
+	activeYAML         string
+	startupYAML        string
+	headYAML           string
+	retryDelay         time.Duration
+}
+
+type bootCheckReport struct {
+	OK                 bool     `json:"ok"`
+	Level              string   `json:"level"`
+	CheckedAt          string   `json:"checked_at"`
+	Fails              []string `json:"fails"`
+	Summary            string   `json:"summary"`
+	USB2JFFSActive     bool     `json:"usb2jffs_active"`
+	USBWanDone         bool     `json:"usb_wan_done"`
+	MihomoOK           bool     `json:"mihomo_ok"`
+	TailscaleInstalled bool     `json:"tailscale_installed"`
+	TailscaleOK        bool     `json:"tailscale_ok"`
+	Notified           bool     `json:"notified"`
+	NotifyError        string   `json:"notify_error,omitempty"`
+	PendingSaved       bool     `json:"pending_saved,omitempty"`
+}
+
+func isUSB2JFFSActive() bool {
+	b, err := os.ReadFile("/proc/mounts")
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(b), " /cifs2 ") && fileExists("/koolshare/init.d/S03ks_usb_ok.sh")
+}
+
+func isTailscaleInterfaceUp() bool {
+	iface, err := net.InterfaceByName("tailscale0")
+	if err != nil || iface.Flags&net.FlagUp == 0 {
+		return false
+	}
+	addrs, err := iface.Addrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		switch v := a.(type) {
+		case *net.IPNet:
+			if v.IP != nil && v.IP.To4() != nil {
+				return true
+			}
+		case *net.IPAddr:
+			if v.IP != nil && v.IP.To4() != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func readSystemUptimeSec() (float64, bool) {
+	b, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return 0, false
+	}
+	fields := strings.Fields(string(b))
+	if len(fields) == 0 {
+		return 0, false
+	}
+	up, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil {
+		return 0, false
+	}
+	return up, true
+}
+
+func runBootSelfCheck(cfg bootCheckConfig) bootCheckReport {
+	now := time.Now().In(resolveLocalLocation("/etc/TZ"))
+	doneFile := cfg.usbWanDoneFile
+	if doneFile == "" {
+		doneFile = defaultUSBWanDoneFile
+	}
+	rep := bootCheckReport{
+		CheckedAt:          now.Format("2006-01-02 15:04:05"),
+		USB2JFFSActive:     cfg.usb2jffsActive,
+		USBWanDone:         true,
+		MihomoOK:           true,
+		TailscaleInstalled: cfg.tailscaleInstalled,
+		TailscaleOK:        true,
+	}
+	var fails []string
+
+	if cfg.usb2jffsActive {
+		if !fileExists(doneFile) {
+			rep.USBWanDone = false
+			fails = append(fails, "开机自启链未完成（缺少 /tmp/ks_usb_wan_done，部分 S* 插件可能未启动）")
+		}
+	}
+
+	if strings.TrimSpace(cfg.controller) != "" {
+		client := newControllerClient(cfg.controller, cfg.secret)
+		var ver struct {
+			Version string `json:"version"`
+		}
+		if err := retryOnce(cfg.retryDelay, func() error {
+			_, e := client.requestJSON("GET", "/version", nil, &ver)
+			return e
+		}); err != nil {
+			rep.MihomoOK = false
+			fails = append(fails, "Mihomo 代理服务未启动（控制接口不可达）")
+		}
+	}
+
+	if cfg.tailscaleInstalled {
+		tsFn := cfg.tailscaleUpFn
+		if tsFn == nil {
+			tsFn = isTailscaleInterfaceUp
+		}
+		if !tsFn() {
+			rep.TailscaleOK = false
+			fails = append(fails, "Tailscale 未启动或未上线（tailscale0 无地址）")
+		}
+	}
+
+	diskFails, _ := checkDiskYAMLHealth(cfg.activeYAML, cfg.startupYAML, cfg.headYAML)
+	fails = append(fails, diskFails...)
+
+	rep.Fails = fails
+	if len(fails) == 0 {
+		rep.OK = true
+		rep.Level = "PASS"
+		rep.Summary = "PASS (开机核心服务正常)"
+		return rep
+	}
+
+	rep.OK = false
+	rep.Level = "FAIL"
+	rep.Summary = fmt.Sprintf("FAIL (开机异常=%d)", len(fails))
+	if cfg.notify && normalizeBarkURL(cfg.barkURL) != "" {
+		var lines []string
+		for _, f := range fails {
+			lines = append(lines, "🔴 "+f)
+		}
+		title := fmt.Sprintf("🚨 RuleHub 开机自检异常 (%d项)", len(fails))
+		body := strings.Join(lines, "\n")
+		if err := sendBark(cfg.barkURL, title, body, "timeSensitive", cfg.proxyURL); err != nil {
+			rep.NotifyError = err.Error()
+			if serr := savePendingAlert(cfg.storageDir, title, body, "timeSensitive", now); serr == nil {
+				rep.PendingSaved = true
+			}
+		} else {
+			rep.Notified = true
+		}
+	}
+	return rep
+}
+
+func startBootHealthCheck(ctx context.Context, envPath string) {
+	go func() {
+		if fileExists(defaultBootCheckedFile) {
+			return
+		}
+		wait := 90 * time.Second
+		if up, ok := readSystemUptimeSec(); ok {
+			if up > 600 {
+				_ = os.WriteFile(defaultBootCheckedFile, []byte("skip\n"), 0o600)
+				return
+			}
+			rem := 90.0 - up
+			if rem < 15 {
+				rem = 15
+			}
+			wait = time.Duration(rem) * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		_ = os.WriteFile(defaultBootCheckedFile, []byte("done\n"), 0o600)
+		env := loadRuntimeEnv(envPath)
+		stDir := strings.TrimSpace(env["RH_STORAGE"])
+		if stDir == "" {
+			stDir = "/opt/rulehub"
+		}
+		mcAPI := strings.TrimSpace(env["RH_MC_API"])
+		ctrl := ""
+		if mcAPI != "" {
+			ctrl = "http://" + mcAPI
+		}
+		_, _, detYAML := detectLiveMihomoProcess()
+		activeYAML := strings.TrimSpace(detYAML)
+		if activeYAML == "" {
+			activeYAML = strings.TrimSpace(env["RH_MC_YAML"])
+		}
+		startupYAML := resolveAutoStartupYAML(activeYAML)
+		headYAML := resolveMagicCatlingHeadYAML(startupYAML)
+		rep := runBootSelfCheck(bootCheckConfig{
+			storageDir:         stDir,
+			controller:         ctrl,
+			secret:             env["RH_MC_SECRET"],
+			proxyURL:           "http://127.0.0.1:23456",
+			barkURL:            resolveBarkURL("", env),
+			notify:             true,
+			usb2jffsActive:     isUSB2JFFSActive(),
+			usbWanDoneFile:     defaultUSBWanDoneFile,
+			tailscaleInstalled: fileExists("/koolshare/init.d/S96tailscale.sh"),
+			activeYAML:         activeYAML,
+			startupYAML:        startupYAML,
+			headYAML:           headYAML,
+			retryDelay:         5 * time.Second,
+		})
+		log.Printf("boot-check: %s (notified=%v, pending_saved=%v)", rep.Summary, rep.Notified, rep.PendingSaved)
+	}()
+}
+
+func runBootCheckCLI(args []string) int {
+	fs := flag.NewFlagSet("boot-check", flag.ContinueOnError)
+	controller := fs.String("controller", "", "Mihomo controller base URL")
+	secret := fs.String("secret", "", "Mihomo controller secret")
+	storageDir := fs.String("storage", "", "RuleHub storage directory")
+	proxyURL := fs.String("proxy", "http://127.0.0.1:23456", "Fallback HTTP proxy URL for Bark")
+	barkURL := fs.String("bark", "", "Optional Bark URL override")
+	notify := fs.Bool("notify", false, "Send Bark notification if FAIL")
+	if err := fs.Parse(args); err != nil {
+		emitMigrateJSON(os.Stderr, map[string]any{"ok": false, "error": err.Error()})
+		return 1
+	}
+	env := loadRuntimeEnv("/tmp/rulehub_env.conf")
+	stDir := strings.TrimSpace(*storageDir)
+	if stDir == "" {
+		stDir = strings.TrimSpace(env["RH_STORAGE"])
+	}
+	if stDir == "" {
+		stDir = "/opt/rulehub"
+	}
+	ctrl := strings.TrimSpace(*controller)
+	if ctrl == "" && strings.TrimSpace(env["RH_MC_API"]) != "" {
+		ctrl = "http://" + strings.TrimSpace(env["RH_MC_API"])
+	}
+	sec := *secret
+	if sec == "" {
+		sec = env["RH_MC_SECRET"]
+	}
+	_, _, detYAML := detectLiveMihomoProcess()
+	activeYAML := strings.TrimSpace(detYAML)
+	if activeYAML == "" {
+		activeYAML = strings.TrimSpace(env["RH_MC_YAML"])
+	}
+	startupYAML := resolveAutoStartupYAML(activeYAML)
+	headYAML := resolveMagicCatlingHeadYAML(startupYAML)
+	rep := runBootSelfCheck(bootCheckConfig{
+		storageDir:         stDir,
+		controller:         ctrl,
+		secret:             sec,
+		proxyURL:           strings.TrimSpace(*proxyURL),
+		barkURL:            resolveBarkURL(*barkURL, env),
+		notify:             *notify,
+		usb2jffsActive:     isUSB2JFFSActive(),
+		usbWanDoneFile:     defaultUSBWanDoneFile,
+		tailscaleInstalled: fileExists("/koolshare/init.d/S96tailscale.sh"),
+		activeYAML:         activeYAML,
+		startupYAML:        startupYAML,
+		headYAML:           headYAML,
+		retryDelay:         2 * time.Second,
+	})
+	emitMigrateJSON(os.Stdout, rep)
+	if rep.Level == "FAIL" {
+		return 1
+	}
 	return 0
 }
