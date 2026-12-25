@@ -637,6 +637,7 @@ func buildMigratedYAML(
 	behaviors map[string]string,
 	targets []ruleTarget,
 	providerName string,
+	stripProfile bool,
 ) (string, map[string]string, map[string]string, map[string]string, error) {
 	preamble, sections := splitTopLevelSections(activeText)
 	var (
@@ -683,19 +684,16 @@ func buildMigratedYAML(
 
 	rulesBlock := append([]string{"rules:"}, ruleLines...)
 	out := append([]string{}, preamble...)
-	sawProfile := false
 	for _, sec := range sections {
 		if sec.key == "profile" {
-			out = append(out, renderProfileSection(sec.lines, true)...)
-			sawProfile = true
+			if !stripProfile {
+				out = append(out, sec.lines...)
+			}
 		} else if replacedSections[sec.key] {
 			continue
 		} else {
 			out = append(out, sec.lines...)
 		}
-	}
-	if !sawProfile {
-		out = append(out, renderProfileSection(nil, true)...)
 	}
 	out = append(out, pgLines...)
 	out = append(out, rulesBlock...)

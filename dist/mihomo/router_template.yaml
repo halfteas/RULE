@@ -668,9 +668,6 @@ experimental:
   ignore-resolve-fail: true
 external-ui: dashboard
 secret: "__RULEHUB_MC_SECRET__"
-profile:
-  store-selected: true
-  store-fake-ip: false
 geodata-mode: true
 geox-url:
   geoip: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip-lite.dat"

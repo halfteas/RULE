@@ -727,7 +727,7 @@ func buildCandidateStartup(c *migrateConfig, spec *routingSpec, ruleLines []stri
 	if len(stPPNames) != 1 {
 		return "", fmt.Errorf("expected exactly 1 proxy-provider in startup_yaml, found %v", stPPNames)
 	}
-	candidate, _, _, _, err := buildMigratedYAML(stText, spec, c.distDir, ruleLines, behaviors, targets, stPPNames[0])
+	candidate, _, _, _, err := buildMigratedYAML(stText, spec, c.distDir, ruleLines, behaviors, targets, stPPNames[0], true)
 	if err != nil {
 		return "", fmt.Errorf("failed to build candidate startup_yaml: %w", err)
 	}
@@ -800,7 +800,7 @@ func cmdMigrate(c *migrateConfig) (map[string]any, error) {
 	if expectedTotal != len(lineCounts)+len(localHookNames) {
 		return nil, fmt.Errorf("template provider count (%d) does not match mirror (%d) + local hooks (%d)", expectedTotal, len(lineCounts), len(localHookNames))
 	}
-	candidateYAML, groupTypes, usedFilters, groupDefaults, err := buildMigratedYAML(activeText, spec, c.distDir, ruleLines, behaviors, targets, ppName)
+	candidateYAML, groupTypes, usedFilters, groupDefaults, err := buildMigratedYAML(activeText, spec, c.distDir, ruleLines, behaviors, targets, ppName, false)
 	if err != nil {
 		return nil, err
 	}
@@ -857,31 +857,6 @@ func cmdMigrate(c *migrateConfig) (map[string]any, error) {
 		return nil, err
 	}
 
-	// Step A: Pre-seed cache.db via store-selected: true inside workdir (SAFE_PATHS)
-	if !getStoreSelected(sections) {
-		step1YAML := renderWithStoreSelected(activeText, true)
-		step1Path := filepath.Join(c.workdir, ".rh_step1_store_selected.yaml")
-		defer func() { _ = os.Remove(step1Path) }()
-		if err := atomicWriteText(step1Path, step1YAML); err != nil {
-			return nil, err
-		}
-		okS1, _, outS1 := runMihomoTest(c.mihomoBin, c.workdir, step1Path)
-		if !okS1 {
-			return nil, fmt.Errorf("mihomo -t failed on step1 store-selected YAML:\n%s", outS1)
-		}
-		if err := c.client.putConfigs(step1Path, false); err != nil {
-			return nil, err
-		}
-		for gid, member := range live.selectors {
-			if gid == "GLOBAL" {
-				continue
-			}
-			if err := c.client.selectProxy(gid, member); err != nil {
-				return nil, err
-			}
-		}
-	}
-
 	// Step B: Atomically write candidate to active_yaml & call PUT /configs EXACTLY ONCE
 	if err := atomicWriteText(c.activeYAML, candidateYAML); err != nil {
 		return nil, err
@@ -905,6 +880,21 @@ func cmdMigrate(c *migrateConfig) (map[string]any, error) {
 			_ = atomicWriteBytes(c.activeYAML, bak)
 		}
 		return nil, err
+	}
+
+	// Restore preserved selector choices via Mihomo API without injecting a synthetic profile: block
+	for gid, member := range live.selectors {
+		if gid == "GLOBAL" || groupTypes[gid] != "select" {
+			continue
+		}
+		if err := c.client.selectProxy(gid, member); err != nil {
+			_, rbErr := performRollback(c, false)
+			_ = os.Remove(pm)
+			if rbErr != nil {
+				return nil, fmt.Errorf("post-reload selector restore %s=%s failed (%v); AUTO-ROLLBACK ALSO FAILED: %v", gid, member, err, rbErr)
+			}
+			return nil, fmt.Errorf("post-reload selector restore %s=%s failed (%v); automatically rolled back to previous layout (startup_yaml untouched)", gid, member, err)
+		}
 	}
 
 	// Step C: Post-check & auto-rollback on clean-204 verification failure

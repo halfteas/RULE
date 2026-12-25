@@ -115,7 +115,7 @@ func TestIndependentStartupYAMLPatching(t *testing.T) {
 		t.Fatalf("parseTemplateRulesAndProviders: %v", err)
 	}
 	startupPath := filepath.Join(dir, "yaml_bak", "active_profile.yaml")
-	startupSrc := "port: 7890\nrouting-mark: 255\nproxy-providers:\n  Full:\n    type: http\n    url: https://example.invalid/sub\nproxy-groups:\n  - name: Old\n    type: select\n    proxies: [DIRECT]\nrules:\n  - MATCH,DIRECT\nrule-providers:\n  Old:\n    type: http\n"
+	startupSrc := "port: 7890\nrouting-mark: 255\nprofile:\n  store-selected: true\n  store-fake-ip: false\nproxy-providers:\n  Full:\n    type: http\n    url: https://example.invalid/sub\nproxy-groups:\n  - name: Old\n    type: select\n    proxies: [DIRECT]\nrules:\n  - MATCH,DIRECT\nrule-providers:\n  Old:\n    type: http\n"
 	if err := atomicWriteText(startupPath, startupSrc); err != nil {
 		t.Fatal(err)
 	}
@@ -134,8 +134,61 @@ func TestIndependentStartupYAMLPatching(t *testing.T) {
 	if rm, err := getScalarInt(secs, "routing-mark", 0); err != nil || rm != 255 {
 		t.Fatalf("startup routing-mark should stay 255, got %d (%v)", rm, err)
 	}
-	if !getStoreSelected(secs) {
-		t.Fatal("startup store-selected should be enabled")
+	for _, sec := range secs {
+		if sec.key == "profile" {
+			t.Fatalf("startup yaml_bak must strip profile: so Magic Catling head.yaml owns it:\n%s", out)
+		}
+	}
+}
+
+func TestBuildMigratedYAMLNeverInjectsProfile(t *testing.T) {
+	distDir := filepath.Join("..", "..", "dist")
+	ruleLines, behaviors, targets, err := parseTemplateRulesAndProviders(distDir)
+	if err != nil {
+		t.Fatalf("parseTemplateRulesAndProviders: %v", err)
+	}
+
+	withoutProfile := "port: 7890\nproxy-providers:\n  Full:\n    type: http\n    url: https://example.invalid/sub\nrules:\n  - MATCH,DIRECT\n"
+	outNoProf, _, _, _, err := buildMigratedYAML(withoutProfile, nil, distDir, ruleLines, behaviors, targets, "Full", false)
+	if err != nil {
+		t.Fatalf("buildMigratedYAML without profile failed: %v", err)
+	}
+	_, secsNoProf := splitTopLevelSections(outNoProf)
+	for _, sec := range secsNoProf {
+		if sec.key == "profile" {
+			t.Fatalf("buildMigratedYAML(..., false) must not inject synthetic profile:\n%s", outNoProf)
+		}
+	}
+
+	withProfile := "port: 7890\nprofile:\n  store-fake-ip: true\nproxy-providers:\n  Full:\n    type: http\n    url: https://example.invalid/sub\nrules:\n  - MATCH,DIRECT\n"
+	outKeep, _, _, _, err := buildMigratedYAML(withProfile, nil, distDir, ruleLines, behaviors, targets, "Full", false)
+	if err != nil {
+		t.Fatalf("buildMigratedYAML preserve profile failed: %v", err)
+	}
+	_, secsKeep := splitTopLevelSections(outKeep)
+	profCount := 0
+	for _, sec := range secsKeep {
+		if sec.key == "profile" {
+			profCount++
+			want := []string{"profile:", "  store-fake-ip: true"}
+			if !reflect.DeepEqual(sec.lines, want) {
+				t.Fatalf("expected existing profile section preserved verbatim %v, got %v", want, sec.lines)
+			}
+		}
+	}
+	if profCount != 1 {
+		t.Fatalf("expected exactly 1 profile section, got %d:\n%s", profCount, outKeep)
+	}
+
+	outStrip, _, _, _, err := buildMigratedYAML(withProfile, nil, distDir, ruleLines, behaviors, targets, "Full", true)
+	if err != nil {
+		t.Fatalf("buildMigratedYAML strip profile failed: %v", err)
+	}
+	_, secsStrip := splitTopLevelSections(outStrip)
+	for _, sec := range secsStrip {
+		if sec.key == "profile" {
+			t.Fatalf("buildMigratedYAML(..., true) must strip profile:\n%s", outStrip)
+		}
 	}
 }
 
