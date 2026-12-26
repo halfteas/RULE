@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
@@ -34,6 +35,7 @@ const (
 	exitIPHistoryMaxChanges  = 20
 	exitIPIntelTTL           = 7 * 24 * time.Hour
 	defaultIPIntelBaseURL    = "http://ip-api.com"
+	defaultChatGPTPoWURL     = "https://chatgpt.com/backend-anon/sentinel/chat-requirements"
 )
 
 var dirtyNodeRE = regexp.MustCompile(`(?i)(Premium|\d+\s*GB?\b|Expire|Traffic|剩余|到期|套餐|重置|Russia|俄罗斯|俄羅斯|Turkey|土耳其|🇷🇺|🇹🇷)`)
@@ -778,6 +780,99 @@ func probeEndpointPurity(client *http.Client, kind, targetURL string) (string, s
 	return stTxt, warnReason, nil
 }
 
+func randomUUIDv4() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		ts := uint64(time.Now().UnixNano())
+		for i := 0; i < 8; i++ {
+			b[i] = byte(ts >> (8 * i))
+			b[i+8] = byte((ts ^ 0x9e3779b97f4a7c15) >> (8 * i))
+		}
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func isLowerHex(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func evaluateChatGPTPoW(status int, cfMitigated string, required bool, difficulty string) (string, string) {
+	if strings.Contains(strings.ToLower(cfMitigated), "challenge") {
+		return fmt.Sprintf("WARN: cf-challenge (HTTP %d)", status), fmt.Sprintf("ChatGPT 触发 Cloudflare 人机盾 (HTTP %d)", status)
+	}
+	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+		return fmt.Sprintf("WARN: HTTP %d", status), fmt.Sprintf("ChatGPT 返回风控拦截 (HTTP %d)", status)
+	}
+	if status < 200 || status >= 300 {
+		return fmt.Sprintf("HTTP %d", status), ""
+	}
+	if !required {
+		return "OK (pow=none)", ""
+	}
+	raw := strings.ToLower(strings.TrimSpace(difficulty))
+	if !isLowerHex(raw) {
+		return "HTTP 200 (pow=unknown)", ""
+	}
+	trimmed := strings.TrimLeft(raw, "0")
+	if len(trimmed) >= 5 {
+		return fmt.Sprintf("OK (pow=%s)", raw), ""
+	}
+	if len(trimmed) == 4 {
+		return fmt.Sprintf("WARN: pow=%s (中风控)", raw), fmt.Sprintf("ChatGPT PoW 难度偏高/疑似轻度降智 (difficulty=%s)", raw)
+	}
+	return fmt.Sprintf("WARN: pow=%s (疑似降智)", raw), fmt.Sprintf("ChatGPT 出口 IP 疑似被降智/高风控 (difficulty=%s)", raw)
+}
+
+func probeChatGPTPoW(client *http.Client, targetURL string) (string, string, error) {
+	u := strings.TrimSpace(targetURL)
+	if u == "" {
+		u = defaultChatGPTPoWURL
+	}
+	req, err := http.NewRequest(http.MethodPost, u, bytes.NewReader([]byte("{}")))
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "https://chatgpt.com")
+	req.Header.Set("Referer", "https://chatgpt.com/")
+	req.Header.Set("oai-device-id", randomUUIDv4())
+	req.Header.Set("oai-language", "en-US")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	cfMit := resp.Header.Get("cf-mitigated")
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		stTxt, warnReason := evaluateChatGPTPoW(resp.StatusCode, cfMit, false, "")
+		return stTxt, warnReason, nil
+	}
+	var payload struct {
+		ProofOfWork struct {
+			Required   bool   `json:"required"`
+			Difficulty string `json:"difficulty"`
+		} `json:"proofofwork"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return "HTTP 200 (parse-err)", "", nil
+	}
+	stTxt, warnReason := evaluateChatGPTPoW(resp.StatusCode, cfMit, payload.ProofOfWork.Required, payload.ProofOfWork.Difficulty)
+	return stTxt, warnReason, nil
+}
+
 func validateRouteHit(group, wantRegion, rule, payload string, chains []string) error {
 	if strings.EqualFold(rule, "Match") {
 		return fmt.Errorf("落入 Final/Match (rule=%s)", rule)
@@ -1258,6 +1353,17 @@ func runHealthCheck(cfg checkConfig) checkReport {
 					rep.IPPurity[pc.group] = stTxt
 					if warnReason != "" {
 						warns = append(warns, fmt.Sprintf("%s 出口 IP 疑似风控异常: %s", pc.group, warnReason))
+					}
+				}
+				if len(liveSel["OpenAI"]) == 2 {
+					stTxt, warnReason, err := probeChatGPTPoW(purityClient, "")
+					if err != nil {
+						rep.IPPurity["ChatGPT-PoW"] = "TIMEOUT"
+					} else {
+						rep.IPPurity["ChatGPT-PoW"] = stTxt
+						if warnReason != "" {
+							warns = append(warns, warnReason)
+						}
 					}
 				}
 			}

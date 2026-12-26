@@ -596,3 +596,77 @@ func TestIsCloudflareWarpIP(t *testing.T) {
 		}
 	}
 }
+
+func TestEvaluateChatGPTPoW(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   int
+		cfMit    string
+		required bool
+		diff     string
+		wantPfx  string
+		wantWarn bool
+	}{
+		{"clean_061a80", http.StatusOK, "", true, "061a80", "OK (pow=061a80)", false},
+		{"clean_065e85", http.StatusOK, "", true, "065e85", "OK (pow=065e85)", false},
+		{"clean_0fffff", http.StatusOK, "", true, "0fffff", "OK (pow=0fffff)", false},
+		{"not_required", http.StatusOK, "", false, "", "OK (pow=none)", false},
+		{"mid_00ffff", http.StatusOK, "", true, "00ffff", "WARN: pow=00ffff", true},
+		{"high_000032", http.StatusOK, "", true, "000032", "WARN: pow=000032", true},
+		{"high_000000", http.StatusOK, "", true, "000000", "WARN: pow=000000", true},
+		{"cf_challenge", http.StatusForbidden, "challenge", false, "", "WARN: cf-challenge", true},
+		{"rate_limited", http.StatusTooManyRequests, "", false, "", "WARN: HTTP 429", true},
+		{"bad_gateway", http.StatusBadGateway, "", false, "", "HTTP 502", false},
+		{"invalid_hex", http.StatusOK, "", true, "xyz", "HTTP 200 (pow=unknown)", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, warn := evaluateChatGPTPoW(tc.status, tc.cfMit, tc.required, tc.diff)
+			if !strings.HasPrefix(st, tc.wantPfx) {
+				t.Errorf("status text = %q, want prefix %q", st, tc.wantPfx)
+			}
+			if tc.wantWarn && warn == "" {
+				t.Errorf("expected non-empty warn, got empty")
+			}
+			if !tc.wantWarn && warn != "" {
+				t.Errorf("expected empty warn, got %q", warn)
+			}
+		})
+	}
+}
+
+func TestProbeChatGPTPoW(t *testing.T) {
+	pad := strings.Repeat("a", 60*1024)
+	makeSrv := func(diff string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				t.Errorf("expected POST, got %s", r.Method)
+			}
+			if strings.TrimSpace(r.Header.Get("oai-device-id")) == "" {
+				t.Errorf("missing oai-device-id header")
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"proofofwork":{"required":true,"difficulty":"` + diff + `"},"so":{"required":true,"collector_dx":"` + pad + `"}}`))
+		}))
+	}
+
+	cleanSrv := makeSrv("061a80")
+	defer cleanSrv.Close()
+	st, warn, err := probeChatGPTPoW(cleanSrv.Client(), cleanSrv.URL)
+	if err != nil {
+		t.Fatalf("clean probe error: %v", err)
+	}
+	if st != "OK (pow=061a80)" || warn != "" {
+		t.Fatalf("clean probe got (%q, %q), want (OK (pow=061a80), empty)", st, warn)
+	}
+
+	degradedSrv := makeSrv("000032")
+	defer degradedSrv.Close()
+	st, warn, err = probeChatGPTPoW(degradedSrv.Client(), degradedSrv.URL)
+	if err != nil {
+		t.Fatalf("degraded probe error: %v", err)
+	}
+	if !strings.HasPrefix(st, "WARN: pow=000032") || warn == "" {
+		t.Fatalf("degraded probe got (%q, %q), want WARN", st, warn)
+	}
+}
