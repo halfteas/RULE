@@ -850,14 +850,21 @@ func performUSBHealthCheck(statePath, trigger string, notify bool, barkURL, stor
 		}
 	}
 
-	// Keep first successful SMART read as immutable baseline
-	if state.Baseline == nil && smart.Supported {
+	if state.Baseline == nil && smart.Supported && now.Year() >= 2024 {
 		bCopy := rec
 		bCopy.Delta = nil
 		state.Baseline = &bCopy
 	}
 	latestCopy := rec
 	state.Latest = &latestCopy
+	state.OK = true
+
+	// Do not persist bogus pre-NTP timestamps (e.g. 2018-05-05 before clock sync)
+	if now.Year() < 2024 {
+		state.SaveError = "系统时钟尚未 NTP 对时，本次仅实时展示，未写入历史记录"
+		return state, rec, nil
+	}
+
 	state.LastDeepCheckUnix = now.Unix()
 	state.LastDeepCheckMonth = now.Format("2006-01")
 	state.NextScheduled = computeNextUSBCheck(state, now)
@@ -871,7 +878,6 @@ func performUSBHealthCheck(statePath, trigger string, notify bool, barkURL, stor
 		newHist = append(newHist, h)
 	}
 	state.History = newHist
-	state.OK = true
 
 	saveErr := saveUSBHealthState(statePath, state)
 	if saveErr != nil {
@@ -1023,4 +1029,86 @@ func runUSBHealthCLI(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+var (
+	routerHaltMu     sync.Mutex
+	routerHaltArmed  bool
+	routerHaltBin    = "/sbin/halt"
+	routerSwapoffBin = "/sbin/swapoff"
+	routerHaltDelay  = 3 * time.Second
+	routerHaltExecFn = defaultExecRouterHalt
+)
+
+func defaultExecRouterHalt(haltBin string) error {
+	syncFilesystem()
+	return exec.Command(haltBin).Run()
+}
+
+func handleRouterHalt(w http.ResponseWriter, r *http.Request, tokenFile string) {
+	if applyCORS(w, r) {
+		return
+	}
+	if !verifyAuth(w, r, tokenFile) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method_not_allowed"})
+		return
+	}
+	if r.URL.Query().Get("confirm") != "1" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "confirm_required"})
+		return
+	}
+	if r.URL.Query().Get("dry_run") == "1" {
+		syncFilesystem()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":              true,
+			"dry_run":         true,
+			"synced":          true,
+			"halt_bin":        routerHaltBin,
+			"halt_bin_exists": fileExists(routerHaltBin),
+		})
+		return
+	}
+	if !fileExists(routerHaltBin) {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "halt_binary_not_found"})
+		return
+	}
+	routerHaltMu.Lock()
+	if routerHaltArmed {
+		routerHaltMu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "halt_in_progress"})
+		return
+	}
+	routerHaltArmed = true
+	routerHaltMu.Unlock()
+
+	if fileExists(routerSwapoffBin) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = exec.CommandContext(ctx, routerSwapoffBin, "-a").Run()
+		cancel()
+	}
+	syncFilesystem()
+	syncFilesystem()
+
+	delay := routerHaltDelay
+	bin := routerHaltBin
+	execFn := routerHaltExecFn
+	go func() {
+		time.Sleep(delay)
+		if err := execFn(bin); err != nil {
+			log.Printf("router-halt: exec %s failed: %v", bin, err)
+			routerHaltMu.Lock()
+			routerHaltArmed = false
+			routerHaltMu.Unlock()
+		}
+	}()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        true,
+		"armed":     true,
+		"delay_sec": int(delay.Seconds()),
+		"message":   "已关闭 swap 并完成 sync 落盘，路由器将在 3 秒后执行原生安全关机 (halt)，请等待 20–30 秒停稳后再拔电源。",
+	})
 }

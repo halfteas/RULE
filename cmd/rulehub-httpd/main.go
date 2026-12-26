@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-const version = "2.4.28"
+const version = "2.4.29"
 
 func runtimeVersion() string {
 	env := loadRuntimeEnv("/tmp/rulehub_env.conf")
@@ -1018,6 +1018,9 @@ func main() {
 	})
 	mux.HandleFunc("/api/usb_health", func(w http.ResponseWriter, r *http.Request) {
 		handleUSBHealth(w, r, *tokenFile, defaultUSBHealthStatePath)
+	})
+	mux.HandleFunc("/api/router_halt", func(w http.ResponseWriter, r *http.Request) {
+		handleRouterHalt(w, r, *tokenFile)
 	})
 	mux.HandleFunc("/cgi-bin/api.sh", func(w http.ResponseWriter, r *http.Request) {
 		runCGI(w, r, *api, *tokenFile)

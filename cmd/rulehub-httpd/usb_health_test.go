@@ -322,3 +322,99 @@ func TestHandleUSBHealthAuthAndState(t *testing.T) {
 		t.Fatalf("expected save_error and non-nil latest, got %+v", gotBad)
 	}
 }
+
+func TestHandleRouterHaltGuardsAndMockExec(t *testing.T) {
+	tmp := t.TempDir()
+	tokFile := filepath.Join(tmp, "token")
+	fakeHalt := filepath.Join(tmp, "halt")
+	_ = os.WriteFile(tokFile, []byte("halt-test-token\n"), 0o600)
+	_ = os.WriteFile(fakeHalt, []byte("#!/bin/sh\n"), 0o755)
+
+	origBin, origSwap, origDelay, origExec := routerHaltBin, routerSwapoffBin, routerHaltDelay, routerHaltExecFn
+	defer func() {
+		routerHaltMu.Lock()
+		routerHaltArmed = false
+		routerHaltMu.Unlock()
+		routerHaltBin = origBin
+		routerSwapoffBin = origSwap
+		routerHaltDelay = origDelay
+		routerHaltExecFn = origExec
+	}()
+
+	called := make(chan string, 2)
+	routerHaltMu.Lock()
+	routerHaltArmed = false
+	routerHaltMu.Unlock()
+	routerHaltBin = fakeHalt
+	routerSwapoffBin = filepath.Join(tmp, "no_such_swapoff")
+	routerHaltDelay = 10 * time.Millisecond
+	routerHaltExecFn = func(bin string) error {
+		called <- bin
+		return nil
+	}
+
+	// 1. Unauthorized -> 403
+	r1 := httptest.NewRecorder()
+	handleRouterHalt(r1, httptest.NewRequest(http.MethodPost, "/api/router_halt?confirm=1", nil), tokFile)
+	if r1.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", r1.Code)
+	}
+
+	// 2. Wrong method -> 405
+	req2 := httptest.NewRequest(http.MethodGet, "/api/router_halt?confirm=1", nil)
+	req2.Header.Set("X-RuleHub-Key", "halt-test-token")
+	r2 := httptest.NewRecorder()
+	handleRouterHalt(r2, req2, tokFile)
+	if r2.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405, got %d", r2.Code)
+	}
+
+	// 3. Missing confirm=1 -> 400
+	req3 := httptest.NewRequest(http.MethodPost, "/api/router_halt", nil)
+	req3.Header.Set("X-RuleHub-Key", "halt-test-token")
+	r3 := httptest.NewRecorder()
+	handleRouterHalt(r3, req3, tokFile)
+	if r3.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", r3.Code)
+	}
+
+	// 4. dry_run=1 -> 200 without invoking halt
+	req4 := httptest.NewRequest(http.MethodPost, "/api/router_halt?confirm=1&dry_run=1", nil)
+	req4.Header.Set("X-RuleHub-Key", "halt-test-token")
+	r4 := httptest.NewRecorder()
+	handleRouterHalt(r4, req4, tokFile)
+	if r4.Code != http.StatusOK || !strings.Contains(r4.Body.String(), `"dry_run":true`) {
+		t.Fatalf("expected 200 dry_run, got %d body=%s", r4.Code, r4.Body.String())
+	}
+	select {
+	case b := <-called:
+		t.Fatalf("dry_run must not invoke halt, got %s", b)
+	default:
+	}
+
+	// 5. Armed real path with mocked exec -> 200, duplicate -> 409, mock called once
+	req5 := httptest.NewRequest(http.MethodPost, "/api/router_halt?confirm=1", nil)
+	req5.Header.Set("X-RuleHub-Key", "halt-test-token")
+	r5 := httptest.NewRecorder()
+	handleRouterHalt(r5, req5, tokFile)
+	if r5.Code != http.StatusOK || !strings.Contains(r5.Body.String(), `"armed":true`) {
+		t.Fatalf("expected 200 armed, got %d body=%s", r5.Code, r5.Body.String())
+	}
+
+	req6 := httptest.NewRequest(http.MethodPost, "/api/router_halt?confirm=1", nil)
+	req6.Header.Set("X-RuleHub-Key", "halt-test-token")
+	r6 := httptest.NewRecorder()
+	handleRouterHalt(r6, req6, tokFile)
+	if r6.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on duplicate halt, got %d", r6.Code)
+	}
+
+	select {
+	case b := <-called:
+		if b != fakeHalt {
+			t.Fatalf("expected halt bin %s, got %s", fakeHalt, b)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for mocked halt execution")
+	}
+}

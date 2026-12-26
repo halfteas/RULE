@@ -13,3 +13,5 @@ func readATASMARTLinux(devPath string) usbSmartSnapshot {
 func readFSUsage(path string) (totalGB, usedGB, usedPct float64, ok bool) {
 	return 0, 0, 0, false
 }
+
+func syncFilesystem() {}

@@ -198,3 +198,7 @@ func readFSUsage(path string) (totalGB, usedGB, usedPct float64, ok bool) {
 	const giB = 1024.0 * 1024.0 * 1024.0
 	return round1(totalBytes / giB), round1(usedBytes / giB), round1((usedBytes / totalBytes) * 100.0), true
 }
+
+func syncFilesystem() {
+	syscall.Sync()
+}
