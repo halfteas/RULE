@@ -16,8 +16,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -95,6 +97,7 @@ type checkConfig struct {
 	headYAML         string
 	ipIntelBaseURL   string
 	skipPurityChecks bool
+	readForwardFn    func() (string, error)
 }
 
 type exitIPChange struct {
@@ -171,6 +174,7 @@ type checkReport struct {
 	IPPurity     map[string]string `json:"ip_purity,omitempty"`
 	RouteHits    map[string]string `json:"route_hits,omitempty"`
 	USBQuick     string            `json:"usb_quick,omitempty"`
+	QuicGuard    string            `json:"quic_guard,omitempty"`
 	RemainGB     float64           `json:"remain_gb,omitempty"`
 	ExpireDays   *int              `json:"expire_days,omitempty"`
 	Notified     bool              `json:"notified"`
@@ -1047,6 +1051,48 @@ func checkDiskYAMLHealth(activeYAML, startupYAML, headYAML string) (fails []stri
 	return fails, warns
 }
 
+func defaultReadForwardRules() (string, error) {
+	if runtime.GOOS != "linux" {
+		return "", os.ErrNotExist
+	}
+	ipt, err := exec.LookPath("iptables")
+	if err != nil {
+		return "", err
+	}
+	out, err := exec.Command(ipt, "-S", "FORWARD").Output()
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
+func evaluateQuicGuard(mcfg map[string]any, forwardRules string, readErr error) (string, string) {
+	if mcfg != nil {
+		switch v := mcfg["tproxy-port"].(type) {
+		case float64:
+			if v > 0 {
+				return "SKIP (udp_proxied)", ""
+			}
+		case int:
+			if v > 0 {
+				return "SKIP (udp_proxied)", ""
+			}
+		}
+		if tun, ok := mcfg["tun"].(map[string]any); ok {
+			if en, ok := tun["enable"].(bool); ok && en {
+				return "SKIP (udp_proxied)", ""
+			}
+		}
+	}
+	if readErr != nil {
+		return "SKIP (no_iptables)", ""
+	}
+	if strings.Contains(forwardRules, "rulehub_quic_guard") {
+		return "OK", ""
+	}
+	return "MISSING", "Redir TCP 模式下未检测到海外 UDP 443 (QUIC) 阻断规则 (rulehub_quic_guard)，OpenAI/iOS 客户端可能绕过代理直连"
+}
+
 func runHealthCheck(cfg checkConfig) checkReport {
 	now := time.Now().In(resolveLocalLocation("/etc/TZ"))
 	rep := checkReport{
@@ -1424,6 +1470,21 @@ func runHealthCheck(cfg checkConfig) checkReport {
 		rep.USBQuick = uSum
 		fails = append(fails, uFails...)
 		warns = append(warns, uWarns...)
+	}
+
+	if mcOK {
+		readFn := cfg.readForwardFn
+		if readFn == nil {
+			readFn = defaultReadForwardRules
+		}
+		fwdRules, fwdErr := readFn()
+		qSt, qWarn := evaluateQuicGuard(mcfg, fwdRules, fwdErr)
+		if qSt != "" {
+			rep.QuicGuard = qSt
+		}
+		if qWarn != "" {
+			warns = append(warns, qWarn)
+		}
 	}
 
 	rep.Fails = fails

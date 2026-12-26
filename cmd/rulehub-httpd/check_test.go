@@ -670,3 +670,64 @@ func TestProbeChatGPTPoW(t *testing.T) {
 		t.Fatalf("degraded probe got (%q, %q), want WARN", st, warn)
 	}
 }
+
+func TestEvaluateQuicGuard(t *testing.T) {
+	cases := []struct {
+		name     string
+		mcfg     map[string]any
+		rules    string
+		err      error
+		wantSt   string
+		wantWarn bool
+	}{
+		{
+			name:     "redir_tcp_rule_present",
+			mcfg:     map[string]any{"tproxy-port": float64(0), "tun": map[string]any{"enable": false}},
+			rules:    "-P FORWARD ACCEPT\n-A FORWARD -i br0 -o eth0 -p udp -m udp --dport 443 -m comment --comment rulehub_quic_guard -j DROP\n",
+			wantSt:   "OK",
+			wantWarn: false,
+		},
+		{
+			name:     "redir_tcp_rule_missing",
+			mcfg:     map[string]any{"tproxy-port": float64(0), "tun": map[string]any{"enable": false}},
+			rules:    "-P FORWARD ACCEPT\n-A FORWARD -i br0 -o br0 -j ACCEPT\n",
+			wantSt:   "MISSING",
+			wantWarn: true,
+		},
+		{
+			name:     "tproxy_enabled_skip",
+			mcfg:     map[string]any{"tproxy-port": float64(23458)},
+			rules:    "-P FORWARD ACCEPT\n",
+			wantSt:   "SKIP (udp_proxied)",
+			wantWarn: false,
+		},
+		{
+			name:     "tun_enabled_skip",
+			mcfg:     map[string]any{"tproxy-port": 0, "tun": map[string]any{"enable": true}},
+			rules:    "-P FORWARD ACCEPT\n",
+			wantSt:   "SKIP (udp_proxied)",
+			wantWarn: false,
+		},
+		{
+			name:     "iptables_unavailable_skip",
+			mcfg:     map[string]any{"tproxy-port": float64(0)},
+			err:      os.ErrNotExist,
+			wantSt:   "SKIP (no_iptables)",
+			wantWarn: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, warn := evaluateQuicGuard(tc.mcfg, tc.rules, tc.err)
+			if st != tc.wantSt {
+				t.Errorf("status = %q, want %q", st, tc.wantSt)
+			}
+			if tc.wantWarn && warn == "" {
+				t.Errorf("expected non-empty warn, got empty")
+			}
+			if !tc.wantWarn && warn != "" {
+				t.Errorf("expected empty warn, got %q", warn)
+			}
+		})
+	}
+}
