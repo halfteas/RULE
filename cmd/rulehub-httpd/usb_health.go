@@ -1196,7 +1196,7 @@ func handleSysInfo(w http.ResponseWriter, r *http.Request, tokenFile string) {
 		}
 	}
 	_ = discoverUSBDevice(&mount)
-	mihomoPID, _, _ := detectLiveMihomoProcess()
+	mihomoBin, _, _ := detectLiveMihomoProcess()
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":            true,
@@ -1224,7 +1224,7 @@ func handleSysInfo(w http.ResponseWriter, r *http.Request, tokenFile string) {
 		},
 		"services": map[string]any{
 			"rulehub":   true,
-			"mihomo":    mihomoPID > 0,
+			"mihomo":    mihomoBin != "",
 			"tailscale": isTailscaleInterfaceUp(),
 		},
 		"endpoints": []string{
