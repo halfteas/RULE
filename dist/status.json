@@ -1,5 +1,5 @@
 {
-  "built_at": "2026-12-25T21:56:18Z",
+  "built_at": "2026-12-26T04:17:42Z",
   "total": 44,
   "ok": 44,
   "fallback": 0,
@@ -43,11 +43,11 @@
       "name": "Reject_Domain",
       "kind": "domainset",
       "status": "OK",
-      "lines": 152332,
+      "lines": 152357,
       "source": "https://ruleset.skk.moe/List/domainset/reject.conf",
       "fallback_index": 0,
-      "sha256_surge": "d04a57b7aa20eb4ad410211963492e24380af11c6462e21c8527e94970131417",
-      "sha256_mihomo": "713a57c2556551e110f534c7e8db89d4e38611a87151954102673fd8da68bbd1",
+      "sha256_surge": "7d0f8b6fdee012f2f38dc867c9019619c20d6d44903669c056f3ff6a61bd3fff",
+      "sha256_mihomo": "377cda74dbbe0f3d33b8c6cbd39f6ebdbd0f077864856d915878cd1ac2c7e414",
       "errors": []
     },
     {
@@ -484,11 +484,11 @@
       "name": "ChinaIP",
       "kind": "ip",
       "status": "OK",
-      "lines": 3862,
+      "lines": 3865,
       "source": "https://ruleset.skk.moe/List/ip/china_ip.conf",
       "fallback_index": 0,
-      "sha256_surge": "b3bcfe69c40c83b90555b70267ac6ee193aca12cd2c15e74923b53ed64383d27",
-      "sha256_mihomo": "b7c9aa35f157a6d56ecda966fe1034ffc50dd54a4754087a1dd5a6810907e24e",
+      "sha256_surge": "5e593026b6635b70d0e8b184956f1219ea8ff16b967f82223f110c8be4c5786b",
+      "sha256_mihomo": "c632c28fc018cca35e7021b4e9455fa93957610975011e33f4f8aacb71de77ee",
       "errors": []
     }
   ]
