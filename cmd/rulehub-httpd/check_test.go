@@ -577,3 +577,22 @@ func TestProbeIPIntelAndHistoryPersistence(t *testing.T) {
 		t.Fatal("expected expired intel to refresh after TTL")
 	}
 }
+
+func TestIsCloudflareWarpIP(t *testing.T) {
+	cases := []struct {
+		ip   string
+		want bool
+	}{
+		{"104.28.211.105", true},
+		{"104.28.243.105", true},
+		{" 104.28.1.2 ", true},
+		{"198.51.100.10", false},
+		{"", false},
+		{"not-an-ip", false},
+	}
+	for _, tc := range cases {
+		if got := isCloudflareWarpIP(tc.ip); got != tc.want {
+			t.Errorf("isCloudflareWarpIP(%q) = %v, want %v", tc.ip, got, tc.want)
+		}
+	}
+}

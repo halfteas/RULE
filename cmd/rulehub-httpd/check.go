@@ -552,6 +552,15 @@ func probeTraceLoc(client *http.Client, targetURL string) (string, string, error
 	return loc, ip, nil
 }
 
+func isCloudflareWarpIP(ip string) bool {
+	parsed := net.ParseIP(strings.TrimSpace(ip))
+	if parsed == nil {
+		return false
+	}
+	_, warpNet, err := net.ParseCIDR("104.28.0.0/16")
+	return err == nil && warpNet.Contains(parsed)
+}
+
 func exitIPHistoryPath(storageDir string) string {
 	return filepath.Join(storageDir, "exit_ip_history.json")
 }
@@ -1136,14 +1145,15 @@ func runHealthCheck(cfg checkConfig) checkReport {
 		if cfg.proxyURL != "" {
 			pxClient := makeHTTPClient(cfg.proxyURL, 10*time.Second)
 			traceChecks := []struct {
-				group string
-				url   string
+				group      string
+				url        string
+				trackChurn bool
 			}{
-				{"X", "https://grok.com/cdn-cgi/trace"},
-				{"OpenAI", "https://chatgpt.com/cdn-cgi/trace"},
-				{"OKX", "https://www.okx.com/cdn-cgi/trace"},
-				{"Anthropic", "https://claude.ai/cdn-cgi/trace"},
-				{"Perplexity", "https://www.perplexity.ai/cdn-cgi/trace"},
+				{"X", "https://grok.com/cdn-cgi/trace", true},
+				{"OpenAI", "https://chatgpt.com/cdn-cgi/trace", true},
+				{"OKX", "https://www.okx.com/cdn-cgi/trace", true},
+				{"Anthropic", "https://claude.ai/cdn-cgi/trace", true},
+				{"Perplexity", "https://www.perplexity.ai/cdn-cgi/trace", false},
 			}
 			hist, histExisted := loadExitIPHistory(cfg.storageDir)
 			histDirty := false
@@ -1174,6 +1184,20 @@ func runHealthCheck(cfg checkConfig) checkReport {
 				rep.ExitLocs[tc.group] = gotLoc
 				if !strings.EqualFold(gotLoc, want) {
 					fails = append(fails, fmt.Sprintf("%s 出口国家漂移! 预期=%s 实测=%s (IP=%s)", tc.group, want, gotLoc, gotIP))
+				}
+				if !tc.trackChurn || isCloudflareWarpIP(gotIP) {
+					if _, exists := hist.Groups[tc.group]; exists {
+						delete(hist.Groups, tc.group)
+						histDirty = true
+					}
+					if gotIP != "" {
+						if isCloudflareWarpIP(gotIP) {
+							rep.ExitIPs[tc.group] = gotIP + " (WARP)"
+						} else {
+							rep.ExitIPs[tc.group] = gotIP
+						}
+					}
+					continue
 				}
 				changed, _, ch7d, sd := recordExitIPObservation(hist, tc.group, gotIP, gotLoc, now)
 				if sd {
@@ -1364,7 +1388,7 @@ func runHealthCheck(cfg checkConfig) checkReport {
 				churnInfo := ""
 				if len(rep.ExitChurn7d) > 0 {
 					var cp []string
-					for _, k := range []string{"X", "OpenAI", "OKX", "Anthropic", "Perplexity"} {
+					for _, k := range []string{"X", "OpenAI", "OKX", "Anthropic"} {
 						if v, ok := rep.ExitChurn7d[k]; ok {
 							cp = append(cp, fmt.Sprintf("%s=%d", k, v))
 						}
