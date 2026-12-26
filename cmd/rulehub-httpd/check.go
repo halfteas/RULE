@@ -954,6 +954,7 @@ func runHealthCheck(cfg checkConfig) checkReport {
 		RouteHits:    map[string]string{},
 	}
 	var fails, warns []string
+	totalRouteChecks := 0
 
 	// 1. Sync error passed from rulehub_sync.sh
 	if strings.TrimSpace(cfg.syncError) != "" {
@@ -1249,6 +1250,7 @@ func runHealthCheck(cfg checkConfig) checkReport {
 				{"OKX", "www.okx.com"},
 				{"RedotPay", "www.redotpay.com"},
 			}
+			totalRouteChecks = len(routeChecks)
 			for _, rc := range routeChecks {
 				want := liveSel[rc.group]
 				var rRule, rPayload string
@@ -1353,7 +1355,11 @@ func runHealthCheck(cfg checkConfig) checkReport {
 				}
 				routeInfo := ""
 				if len(rep.RouteHits) > 0 {
-					routeInfo = fmt.Sprintf("\n分流命中: %d/%d 正常", len(rep.RouteHits), len(routeChecks))
+					if totalRouteChecks > 0 {
+						routeInfo = fmt.Sprintf("\n分流命中: %d/%d 正常", len(rep.RouteHits), totalRouteChecks)
+					} else {
+						routeInfo = fmt.Sprintf("\n分流命中: %d 项正常", len(rep.RouteHits))
+					}
 				}
 				churnInfo := ""
 				if len(rep.ExitChurn7d) > 0 {
