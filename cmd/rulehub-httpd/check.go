@@ -170,6 +170,7 @@ type checkReport struct {
 	ExitChurn7d  map[string]int    `json:"exit_churn_7d,omitempty"`
 	IPPurity     map[string]string `json:"ip_purity,omitempty"`
 	RouteHits    map[string]string `json:"route_hits,omitempty"`
+	USBQuick     string            `json:"usb_quick,omitempty"`
 	RemainGB     float64           `json:"remain_gb,omitempty"`
 	ExpireDays   *int              `json:"expire_days,omitempty"`
 	Notified     bool              `json:"notified"`
@@ -1419,6 +1420,12 @@ func runHealthCheck(cfg checkConfig) checkReport {
 		}
 	}
 
+	if uFails, uWarns, uSum := runUSBQuickCheck("/proc/mounts", "/tmp/syslog.log"); uSum != "SKIP" && uSum != "NO_USB" {
+		rep.USBQuick = uSum
+		fails = append(fails, uFails...)
+		warns = append(warns, uWarns...)
+	}
+
 	rep.Fails = fails
 	rep.Warns = warns
 	if len(fails) > 0 {
@@ -1753,6 +1760,15 @@ func runBootSelfCheck(cfg bootCheckConfig) bootCheckReport {
 
 	diskFails, _ := checkDiskYAMLHealth(cfg.activeYAML, cfg.startupYAML, cfg.headYAML)
 	fails = append(fails, diskFails...)
+	if uFails, _, _ := runUSBQuickCheck("/proc/mounts", "/tmp/syslog.log"); len(uFails) > 0 {
+		fails = append(fails, uFails...)
+	}
+
+	if uFails, uWarns, uSum := runUSBQuickCheck("/proc/mounts", "/tmp/syslog.log"); uSum != "SKIP" && uSum != "NO_USB" {
+		rep.USBQuick = uSum
+		fails = append(fails, uFails...)
+		warns = append(warns, uWarns...)
+	}
 
 	rep.Fails = fails
 	if len(fails) == 0 {

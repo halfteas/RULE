@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-const version = "2.4.26"
+const version = "2.4.27"
 
 func runtimeVersion() string {
 	env := loadRuntimeEnv("/tmp/rulehub_env.conf")
@@ -921,6 +921,9 @@ func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "boot-check" {
 		os.Exit(runBootCheckCLI(os.Args[2:]))
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "usb-health" {
+		os.Exit(runUSBHealthCLI(os.Args[2:]))
+	}
 	sha256Path := flag.String("sha256", "", "print lowercase hex sha256 of file and exit")
 	b64dInput := flag.String("b64d", "", "decode base64 string (std/url/raw) and exit")
 	fetchURL := flag.String("fetch", "", "fetch URL to -out file and exit")
@@ -976,6 +979,7 @@ func main() {
 	startCronScheduler(cronCtx, "/tmp/rulehub_env.conf", *syncScript, cronSt)
 	startPendingAlertFlusher(cronCtx, "/tmp/rulehub_env.conf")
 	startBootHealthCheck(cronCtx, "/tmp/rulehub_env.conf")
+	startUSBHealthScheduler(cronCtx, "/tmp/rulehub_env.conf")
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -1011,6 +1015,9 @@ func main() {
 	})
 	mux.HandleFunc("/api/update_sub", func(w http.ResponseWriter, r *http.Request) {
 		handleUpdateSub(w, r, *tokenFile)
+	})
+	mux.HandleFunc("/api/usb_health", func(w http.ResponseWriter, r *http.Request) {
+		handleUSBHealth(w, r, *tokenFile, defaultUSBHealthStatePath)
 	})
 	mux.HandleFunc("/cgi-bin/api.sh", func(w http.ResponseWriter, r *http.Request) {
 		runCGI(w, r, *api, *tokenFile)
