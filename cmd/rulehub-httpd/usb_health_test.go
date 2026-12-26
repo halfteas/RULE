@@ -174,6 +174,28 @@ func TestEvaluateUSBHealthMatrix(t *testing.T) {
 	if lvl != "WARN" || len(fails) != 0 || len(warns) != 1 {
 		t.Fatalf("expected WARN on high temp, got lvl=%s fails=%v warns=%v", lvl, fails, warns)
 	}
+
+	// 8. Gradual degradation (+2 twice = +4 cumulative vs baseline) -> FAIL
+	prevSmart := baseSmart
+	prevSmart.ReallocatedBlocks = 6
+	prevSmart.RemainingSpare = 86
+	prevRec := &usbHealthRecord{CheckedAt: "2027-01-01 09:30:00", Smart: prevSmart}
+	curSmart := baseSmart
+	curSmart.ReallocatedBlocks = 8
+	curSmart.RemainingSpare = 84
+	lvl, _, fails, _, delta = evaluateUSBHealth(baseMount, curSmart, baseRec, prevRec)
+	if lvl != "FAIL" || len(fails) < 2 || delta == nil || delta.TotalReallocated != 4 || delta.TotalSpare != -4 {
+		t.Fatalf("expected FAIL on cumulative degradation, got lvl=%s fails=%v delta=%+v", lvl, fails, delta)
+	}
+
+	// 9. Re-check after +1 bad block does not clear WARN back to PASS
+	p1 := baseSmart
+	p1.ReallocatedBlocks = 5
+	p1Rec := &usbHealthRecord{CheckedAt: "2027-01-01 09:30:00", Smart: p1}
+	lvl, _, fails, warns, delta = evaluateUSBHealth(baseMount, p1, baseRec, p1Rec)
+	if lvl != "WARN" || len(fails) != 0 || len(warns) == 0 || delta == nil || delta.TotalReallocated != 1 {
+		t.Fatalf("expected WARN to persist on re-check, got lvl=%s fails=%v warns=%v delta=%+v", lvl, fails, warns, delta)
+	}
 }
 
 func TestShouldRunMonthlyUSBCheck(t *testing.T) {
@@ -197,6 +219,14 @@ func TestShouldRunMonthlyUSBCheck(t *testing.T) {
 	}
 	if due, r := shouldRunMonthlyUSBCheck(stOverdue, time.Date(2027, 1, 1, 8, 0, 0, 0, loc)); !due || r != "overdue" {
 		t.Fatalf("expected overdue after 31 days, got %v %q", due, r)
+	}
+	// Pre-NTP clock (2018-05-05) must never trigger a bogus check
+	if due, r := shouldRunMonthlyUSBCheck(usbHealthState{}, time.Date(2018, 5, 5, 13, 5, 0, 0, loc)); due || r != "" {
+		t.Fatalf("expected false for pre-NTP clock, got %v %q", due, r)
+	}
+	// Clock behind last recorded check must be skipped
+	if due, r := shouldRunMonthlyUSBCheck(st, time.Date(2026, 12, 1, 10, 0, 0, 0, loc)); due || r != "" {
+		t.Fatalf("expected false when clock < LastDeepCheckUnix, got %v %q", due, r)
 	}
 }
 
@@ -271,5 +301,24 @@ func TestHandleUSBHealthAuthAndState(t *testing.T) {
 	}
 	if !got.OK || len(got.History) != 1 || got.History[0].Level != "PASS" {
 		t.Fatalf("unexpected response state: %+v", got)
+	}
+
+	// Unwritable state path (parent is a regular file) must still return HTTP 200 with report + save_error
+	blocker := filepath.Join(tmp, "not_a_dir")
+	_ = os.WriteFile(blocker, []byte("x"), 0o600)
+	badStatePath := filepath.Join(blocker, "usb.json")
+	req3 := httptest.NewRequest(http.MethodPost, "/api/usb_health?run=1&notify=0", nil)
+	req3.Header.Set("X-RuleHub-Key", "test-secret-token")
+	rec3 := httptest.NewRecorder()
+	handleUSBHealth(rec3, req3, tokFile, badStatePath)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("expected 200 on save failure, got %d body=%s", rec3.Code, rec3.Body.String())
+	}
+	var gotBad usbHealthState
+	if err := json.Unmarshal(rec3.Body.Bytes(), &gotBad); err != nil {
+		t.Fatalf("json unmarshal bad state: %v", err)
+	}
+	if gotBad.SaveError == "" || gotBad.Latest == nil {
+		t.Fatalf("expected save_error and non-nil latest, got %+v", gotBad)
 	}
 }

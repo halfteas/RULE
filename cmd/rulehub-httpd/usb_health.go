@@ -97,12 +97,17 @@ type usbMountInfo struct {
 }
 
 type usbBaselineDelta struct {
-	RefCheckedAt string `json:"ref_checked_at,omitempty"`
-	Reallocated  int64  `json:"reallocated"`
-	Pending      int64  `json:"pending"`
-	RuntimeBad   int64  `json:"runtime_bad"`
-	Spare        int64  `json:"spare"`
-	PowerOnHours int64  `json:"power_on_hours"`
+	RefCheckedAt      string `json:"ref_checked_at,omitempty"`
+	Reallocated       int64  `json:"reallocated"`
+	Pending           int64  `json:"pending"`
+	RuntimeBad        int64  `json:"runtime_bad"`
+	Spare             int64  `json:"spare"`
+	PowerOnHours      int64  `json:"power_on_hours"`
+	BaselineCheckedAt string `json:"baseline_checked_at,omitempty"`
+	TotalReallocated  int64  `json:"total_reallocated"`
+	TotalPending      int64  `json:"total_pending"`
+	TotalRuntimeBad   int64  `json:"total_runtime_bad"`
+	TotalSpare        int64  `json:"total_spare"`
 }
 
 type usbHealthRecord struct {
@@ -128,6 +133,7 @@ type usbHealthState struct {
 	LastDeepCheckUnix  int64             `json:"last_deep_check_unix"`
 	LastDeepCheckMonth string            `json:"last_deep_check_month,omitempty"`
 	NextScheduled      string            `json:"next_scheduled,omitempty"`
+	SaveError          string            `json:"save_error,omitempty"`
 	Baseline           *usbHealthRecord  `json:"baseline,omitempty"`
 	Latest             *usbHealthRecord  `json:"latest,omitempty"`
 	History            []usbHealthRecord `json:"history"`
@@ -527,34 +533,68 @@ func evaluateUSBHealth(
 			if ref == nil || !ref.Smart.Supported {
 				ref = baseline
 			}
-			if ref != nil && ref.Smart.Supported {
-				d := &usbBaselineDelta{
-					RefCheckedAt: ref.CheckedAt,
-					Reallocated:  int64(smart.ReallocatedBlocks) - int64(ref.Smart.ReallocatedBlocks),
-					Pending:      int64(smart.PendingSectors) - int64(ref.Smart.PendingSectors),
-					RuntimeBad:   int64(smart.RuntimeBadBlocks) - int64(ref.Smart.RuntimeBadBlocks),
-					Spare:        int64(smart.RemainingSpare) - int64(ref.Smart.RemainingSpare),
-					PowerOnHours: int64(smart.PowerOnHours) - int64(ref.Smart.PowerOnHours),
+			var baseRef *usbHealthRecord
+			if baseline != nil && baseline.Smart.Supported {
+				baseRef = baseline
+			}
+			if (ref != nil && ref.Smart.Supported) || baseRef != nil {
+				d := &usbBaselineDelta{}
+				if ref != nil && ref.Smart.Supported {
+					d.RefCheckedAt = ref.CheckedAt
+					d.Reallocated = int64(smart.ReallocatedBlocks) - int64(ref.Smart.ReallocatedBlocks)
+					d.Pending = int64(smart.PendingSectors) - int64(ref.Smart.PendingSectors)
+					d.RuntimeBad = int64(smart.RuntimeBadBlocks) - int64(ref.Smart.RuntimeBadBlocks)
+					d.Spare = int64(smart.RemainingSpare) - int64(ref.Smart.RemainingSpare)
+					d.PowerOnHours = int64(smart.PowerOnHours) - int64(ref.Smart.PowerOnHours)
+				}
+				if baseRef != nil {
+					d.BaselineCheckedAt = baseRef.CheckedAt
+					d.TotalReallocated = int64(smart.ReallocatedBlocks) - int64(baseRef.Smart.ReallocatedBlocks)
+					d.TotalPending = int64(smart.PendingSectors) - int64(baseRef.Smart.PendingSectors)
+					d.TotalRuntimeBad = int64(smart.RuntimeBadBlocks) - int64(baseRef.Smart.RuntimeBadBlocks)
+					d.TotalSpare = int64(smart.RemainingSpare) - int64(baseRef.Smart.RemainingSpare)
 				}
 				delta = d
-				if d.Reallocated >= 4 {
+
+				// ID 5: Reallocated blocks (fail on >=4 jump vs prev or cumulative vs baseline; never clear WARN on re-check)
+				if d.TotalReallocated >= 4 && baseRef != nil {
+					fails = append(fails, fmt.Sprintf("重映射坏块较基线累计骤增 (ID 5: %d → %d)", baseRef.Smart.ReallocatedBlocks, smart.ReallocatedBlocks))
+				} else if d.Reallocated >= 4 && ref != nil {
 					fails = append(fails, fmt.Sprintf("重映射坏块骤增 (ID 5: %d → %d)", ref.Smart.ReallocatedBlocks, smart.ReallocatedBlocks))
-				} else if d.Reallocated > 0 {
+				} else if d.Reallocated > 0 && ref != nil {
 					warns = append(warns, fmt.Sprintf("重映射坏块增加 (ID 5: %d → %d)", ref.Smart.ReallocatedBlocks, smart.ReallocatedBlocks))
+				} else if d.TotalReallocated > 0 && baseRef != nil {
+					warns = append(warns, fmt.Sprintf("重映射坏块较基线累计增加 (ID 5: %d → %d)", baseRef.Smart.ReallocatedBlocks, smart.ReallocatedBlocks))
 				}
-				if d.Pending >= 4 {
+
+				// ID 197: Pending sectors
+				if d.TotalPending >= 4 && baseRef != nil {
+					fails = append(fails, fmt.Sprintf("待定扇区较基线累计骤增 (ID 197: %d → %d)", baseRef.Smart.PendingSectors, smart.PendingSectors))
+				} else if d.Pending >= 4 && ref != nil {
 					fails = append(fails, fmt.Sprintf("待定扇区骤增 (ID 197: %d → %d)", ref.Smart.PendingSectors, smart.PendingSectors))
-				} else if d.Pending > 0 {
+				} else if d.Pending > 0 && ref != nil {
 					warns = append(warns, fmt.Sprintf("待定扇区增加 (ID 197: %d → %d)", ref.Smart.PendingSectors, smart.PendingSectors))
+				} else if d.TotalPending > 0 && baseRef != nil {
+					warns = append(warns, fmt.Sprintf("待定扇区较基线累计增加 (ID 197: %d → %d)", baseRef.Smart.PendingSectors, smart.PendingSectors))
 				}
-				if d.RuntimeBad > 0 {
+
+				// ID 178: Runtime bad blocks
+				if d.RuntimeBad > 0 && ref != nil {
 					warns = append(warns, fmt.Sprintf("运行期坏块增加 (ID 178: %d → %d)", ref.Smart.RuntimeBadBlocks, smart.RuntimeBadBlocks))
+				} else if d.TotalRuntimeBad > 0 && baseRef != nil {
+					warns = append(warns, fmt.Sprintf("运行期坏块较基线累计增加 (ID 178: %d → %d)", baseRef.Smart.RuntimeBadBlocks, smart.RuntimeBadBlocks))
 				}
-				if ref.Smart.HasSpare && smart.HasSpare {
-					if d.Spare <= -4 {
+
+				// ID 161/232: Remaining spare blocks
+				if smart.HasSpare {
+					if baseRef != nil && baseRef.Smart.HasSpare && d.TotalSpare <= -4 {
+						fails = append(fails, fmt.Sprintf("备用块较基线累计骤降 (ID 161: %d → %d)", baseRef.Smart.RemainingSpare, smart.RemainingSpare))
+					} else if ref != nil && ref.Smart.HasSpare && d.Spare <= -4 {
 						fails = append(fails, fmt.Sprintf("备用块骤降 (ID 161: %d → %d)", ref.Smart.RemainingSpare, smart.RemainingSpare))
-					} else if d.Spare < 0 {
+					} else if ref != nil && ref.Smart.HasSpare && d.Spare < 0 {
 						warns = append(warns, fmt.Sprintf("备用块下降 (ID 161: %d → %d)", ref.Smart.RemainingSpare, smart.RemainingSpare))
+					} else if baseRef != nil && baseRef.Smart.HasSpare && d.TotalSpare < 0 {
+						warns = append(warns, fmt.Sprintf("备用块较基线累计下降 (ID 161: %d → %d)", baseRef.Smart.RemainingSpare, smart.RemainingSpare))
 					}
 				}
 			}
@@ -686,6 +726,13 @@ func computeNextUSBCheck(state usbHealthState, now time.Time) string {
 }
 
 func shouldRunMonthlyUSBCheck(state usbHealthState, now time.Time) (bool, string) {
+	// Guard against un-synced router clock (e.g., 2018-05-05 before NTP completes)
+	if now.Year() < 2024 {
+		return false, ""
+	}
+	if state.LastDeepCheckUnix > 0 && now.Unix() < state.LastDeepCheckUnix {
+		return false, ""
+	}
 	if state.LastDeepCheckUnix == 0 {
 		return true, "initial"
 	}
@@ -827,6 +874,11 @@ func performUSBHealthCheck(statePath, trigger string, notify bool, barkURL, stor
 	state.OK = true
 
 	saveErr := saveUSBHealthState(statePath, state)
+	if saveErr != nil {
+		state.SaveError = saveErr.Error()
+	} else {
+		state.SaveError = ""
+	}
 	return state, rec, saveErr
 }
 
@@ -837,13 +889,25 @@ func startUSBHealthScheduler(ctx context.Context, envPath string) {
 			return
 		case <-time.After(45 * time.Second):
 		}
+		var memLastUnix int64
+		var memLastMonth string
 		checkOnce := func() {
 			now := time.Now().In(resolveLocalLocation("/etc/TZ"))
+			if now.Year() < 2024 {
+				return
+			}
+			curMonth := now.Format("2006-01")
+			if memLastMonth == curMonth || (memLastUnix > 0 && now.Unix()-memLastUnix < 24*3600) {
+				return
+			}
 			st := loadUSBHealthState(defaultUSBHealthStatePath)
 			due, reason := shouldRunMonthlyUSBCheck(st, now)
 			if !due {
 				return
 			}
+			// Mark attempt in memory first so read-only FS save errors never spam Bark every 10 minutes
+			memLastUnix = now.Unix()
+			memLastMonth = curMonth
 			env := loadRuntimeEnv(envPath)
 			stDir := strings.TrimSpace(env["RH_STORAGE"])
 			if stDir == "" {
@@ -903,8 +967,8 @@ func handleUSBHealth(w http.ResponseWriter, r *http.Request, tokenFile, statePat
 			"http://127.0.0.1:23456",
 		)
 		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error(), "state": st})
-			return
+			log.Printf("usb-health(manual): save error=%v", err)
+			st.SaveError = err.Error()
 		}
 		writeJSON(w, http.StatusOK, st)
 		return
@@ -952,8 +1016,7 @@ func runUSBHealthCLI(args []string) int {
 		strings.TrimSpace(*proxyURL),
 	)
 	if err != nil {
-		emitMigrateJSON(os.Stderr, map[string]any{"ok": false, "error": err.Error()})
-		return 1
+		st.SaveError = err.Error()
 	}
 	emitMigrateJSON(os.Stdout, st)
 	if rec.Level == "FAIL" {

@@ -1,6 +1,6 @@
 # RuleHub
 
-Automated, single-source rule-set builder for **Surge** and **Mihomo** (44 rulesets), plus the pure-Go router helper binary `cmd/rulehub-httpd` (`v2.4.27`, including automated exit IP churn tracking, business purity probes, ChatGPT `sentinel/chat-requirements` PoW downgrade detection, and built-in monthly USB SMART health monitoring with daily quick-check safeguards).
+Automated, single-source rule-set builder for **Surge** and **Mihomo** (44 rulesets), plus the pure-Go router helper binary `cmd/rulehub-httpd` (`v2.4.28`, including automated exit IP churn tracking, business purity probes, ChatGPT `sentinel/chat-requirements` PoW downgrade detection, and built-in monthly USB SMART health monitoring with daily quick-check safeguards).
 
 ## Outputs (`dist/`)
 
