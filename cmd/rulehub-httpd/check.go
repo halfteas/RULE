@@ -1764,12 +1764,6 @@ func runBootSelfCheck(cfg bootCheckConfig) bootCheckReport {
 		fails = append(fails, uFails...)
 	}
 
-	if uFails, uWarns, uSum := runUSBQuickCheck("/proc/mounts", "/tmp/syslog.log"); uSum != "SKIP" && uSum != "NO_USB" {
-		rep.USBQuick = uSum
-		fails = append(fails, uFails...)
-		warns = append(warns, uWarns...)
-	}
-
 	rep.Fails = fails
 	if len(fails) == 0 {
 		rep.OK = true
