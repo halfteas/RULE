@@ -709,6 +709,20 @@ func TestEvaluateQuicGuard(t *testing.T) {
 			wantWarn: false,
 		},
 		{
+			name:     "redir_tcp_rule_before_established",
+			mcfg:     map[string]any{"tproxy-port": float64(0), "tun": map[string]any{"enable": false}},
+			rules:    "-P FORWARD ACCEPT\n-A FORWARD -i br0 -o eth0 -p udp -m udp --dport 443 -m comment --comment rulehub_quic_guard -j DROP\n-A FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT\n",
+			wantSt:   "OK",
+			wantWarn: false,
+		},
+		{
+			name:     "redir_tcp_rule_after_established",
+			mcfg:     map[string]any{"tproxy-port": float64(0), "tun": map[string]any{"enable": false}},
+			rules:    "-P FORWARD ACCEPT\n-A FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT\n-A FORWARD -i br0 -o eth0 -p udp -m udp --dport 443 -m comment --comment rulehub_quic_guard -j DROP\n",
+			wantSt:   "MISORDERED",
+			wantWarn: true,
+		},
+		{
 			name:     "iptables_unavailable_skip",
 			mcfg:     map[string]any{"tproxy-port": float64(0)},
 			err:      os.ErrNotExist,
@@ -729,5 +743,54 @@ func TestEvaluateQuicGuard(t *testing.T) {
 				t.Errorf("expected empty warn, got %q", warn)
 			}
 		})
+	}
+}
+
+func TestRunBootSelfCheckQuicGuard(t *testing.T) {
+	dir := t.TempDir()
+	mcSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/configs" {
+			_, _ = w.Write([]byte(`{"mode":"rule","tproxy-port":0,"tun":{"enable":false}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"version":"v1.19.34"}`))
+	}))
+	defer mcSrv.Close()
+
+	// 1. OK: rule before RELATED,ESTABLISHED
+	repOK := runBootSelfCheck(bootCheckConfig{
+		storageDir: dir,
+		controller: mcSrv.URL,
+		readForwardFn: func() (string, error) {
+			return "-P FORWARD ACCEPT\n-A FORWARD -i br0 -o eth0 -p udp --dport 443 -m comment --comment rulehub_quic_guard -j DROP\n-A FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT\n", nil
+		},
+	})
+	if !repOK.OK || repOK.QuicGuard != "OK" || len(repOK.Fails) != 0 {
+		t.Fatalf("expected OK, got %+v", repOK)
+	}
+
+	// 2. MISSING: rule absent -> FAIL
+	repMiss := runBootSelfCheck(bootCheckConfig{
+		storageDir: dir,
+		controller: mcSrv.URL,
+		readForwardFn: func() (string, error) {
+			return "-P FORWARD ACCEPT\n-A FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT\n", nil
+		},
+	})
+	if repMiss.OK || repMiss.Level != "FAIL" || repMiss.QuicGuard != "MISSING" || len(repMiss.Fails) != 1 {
+		t.Fatalf("expected MISSING FAIL, got %+v", repMiss)
+	}
+
+	// 3. MISORDERED: rule after RELATED,ESTABLISHED -> FAIL
+	repOrd := runBootSelfCheck(bootCheckConfig{
+		storageDir: dir,
+		controller: mcSrv.URL,
+		readForwardFn: func() (string, error) {
+			return "-P FORWARD ACCEPT\n-A FORWARD -m state --state RELATED,ESTABLISHED -j ACCEPT\n-A FORWARD -i br0 -o eth0 -p udp --dport 443 -m comment --comment rulehub_quic_guard -j DROP\n", nil
+		},
+	})
+	if repOrd.OK || repOrd.Level != "FAIL" || repOrd.QuicGuard != "MISORDERED" || len(repOrd.Fails) != 1 {
+		t.Fatalf("expected MISORDERED FAIL, got %+v", repOrd)
 	}
 }

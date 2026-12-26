@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-const version = "2.4.30"
+const version = "2.4.31"
 
 func runtimeVersion() string {
 	env := loadRuntimeEnv("/tmp/rulehub_env.conf")

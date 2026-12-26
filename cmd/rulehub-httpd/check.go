@@ -1087,10 +1087,27 @@ func evaluateQuicGuard(mcfg map[string]any, forwardRules string, readErr error) 
 	if readErr != nil {
 		return "SKIP (no_iptables)", ""
 	}
-	if strings.Contains(forwardRules, "rulehub_quic_guard") {
-		return "OK", ""
+	guardIdx, estIdx := -1, -1
+	ruleIdx := 0
+	for _, ln := range strings.Split(forwardRules, "\n") {
+		if !strings.HasPrefix(ln, "-A FORWARD ") {
+			continue
+		}
+		if guardIdx < 0 && strings.Contains(ln, "rulehub_quic_guard") {
+			guardIdx = ruleIdx
+		}
+		if estIdx < 0 && strings.Contains(ln, "RELATED,ESTABLISHED") {
+			estIdx = ruleIdx
+		}
+		ruleIdx++
 	}
-	return "MISSING", "Redir TCP 模式下未检测到海外 UDP 443 (QUIC) 阻断规则 (rulehub_quic_guard)，OpenAI/iOS 客户端可能绕过代理直连"
+	if guardIdx < 0 {
+		return "MISSING", "Redir TCP 模式下未检测到海外 UDP 443 (QUIC) 阻断规则 (rulehub_quic_guard)，OpenAI/iOS 客户端可能绕过代理直连"
+	}
+	if estIdx >= 0 && guardIdx > estIdx {
+		return "MISORDERED", "海外 UDP 443 (QUIC) 阻断规则 (rulehub_quic_guard) 排在 RELATED,ESTABLISHED 之后，已建立的 UDP 流可能绕过代理"
+	}
+	return "OK", ""
 }
 
 func runHealthCheck(cfg checkConfig) checkReport {
@@ -1705,6 +1722,7 @@ type bootCheckConfig struct {
 	startupYAML        string
 	headYAML           string
 	retryDelay         time.Duration
+	readForwardFn      func() (string, error)
 }
 
 type bootCheckReport struct {
@@ -1718,6 +1736,7 @@ type bootCheckReport struct {
 	MihomoOK           bool     `json:"mihomo_ok"`
 	TailscaleInstalled bool     `json:"tailscale_installed"`
 	TailscaleOK        bool     `json:"tailscale_ok"`
+	QuicGuard          string   `json:"quic_guard,omitempty"`
 	Notified           bool     `json:"notified"`
 	NotifyError        string   `json:"notify_error,omitempty"`
 	PendingSaved       bool     `json:"pending_saved,omitempty"`
@@ -1805,6 +1824,21 @@ func runBootSelfCheck(cfg bootCheckConfig) bootCheckReport {
 		}); err != nil {
 			rep.MihomoOK = false
 			fails = append(fails, "Mihomo 代理服务未启动（控制接口不可达）")
+		} else {
+			var mcfg map[string]any
+			_, _ = client.requestJSON("GET", "/configs", nil, &mcfg)
+			readFn := cfg.readForwardFn
+			if readFn == nil {
+				readFn = defaultReadForwardRules
+			}
+			fwdRules, fwdErr := readFn()
+			qSt, qWarn := evaluateQuicGuard(mcfg, fwdRules, fwdErr)
+			if qSt != "" {
+				rep.QuicGuard = qSt
+			}
+			if qWarn != "" {
+				fails = append(fails, qWarn)
+			}
 		}
 	}
 
