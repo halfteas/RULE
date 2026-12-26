@@ -91,9 +91,11 @@ type usbMountInfo struct {
 	FSState         string   `json:"fs_state,omitempty"`
 	FSErrors        int      `json:"fs_errors"`
 	LifetimeWrites  string   `json:"lifetime_writes,omitempty"`
-	SyslogIOErrors  int      `json:"syslog_io_errors"`
-	SyslogIOSamples []string `json:"syslog_io_samples,omitempty"`
-	RouterCPUTempC  float64  `json:"router_cpu_temp_c,omitempty"`
+	SyslogIOErrors   int      `json:"syslog_io_errors"`
+	SyslogIOSamples  []string `json:"syslog_io_samples,omitempty"`
+	RouterCPUTempC   float64  `json:"router_cpu_temp_c,omitempty"`
+	USBLinkSpeedMbps int      `json:"usb_link_speed_mbps,omitempty"`
+	USBQueueDepth    int      `json:"usb_queue_depth,omitempty"`
 }
 
 type usbBaselineDelta struct {
@@ -427,6 +429,31 @@ func discoverUSBDevice(mount *usbMountInfo) string {
 	}
 	if b, err := os.ReadFile(filepath.Join(devDir, "model")); err == nil {
 		mount.Model = strings.TrimSpace(string(b))
+	}
+	if b, err := os.ReadFile(filepath.Join(devDir, "queue_depth")); err == nil {
+		if qd, perr := strconv.Atoi(strings.TrimSpace(string(b))); perr == nil && qd > 0 {
+			mount.USBQueueDepth = qd
+		}
+	}
+	if realDir, err := filepath.EvalSymlinks(devDir); err == nil {
+		cur := realDir
+		for i := 0; i < 8; i++ {
+			spPath := filepath.Join(cur, "speed")
+			vidPath := filepath.Join(cur, "idVendor")
+			if fileExists(spPath) && fileExists(vidPath) {
+				if sb, serr := os.ReadFile(spPath); serr == nil {
+					if sp, perr := strconv.Atoi(strings.TrimSpace(string(sb))); perr == nil && sp > 0 {
+						mount.USBLinkSpeedMbps = sp
+					}
+				}
+				break
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+		}
 	}
 	if b, err := os.ReadFile(filepath.Join("/sys/block", mount.BaseDev, "size")); err == nil {
 		if sectors, perr := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64); perr == nil && sectors > 0 {
@@ -1110,5 +1137,105 @@ func handleRouterHalt(w http.ResponseWriter, r *http.Request, tokenFile string) 
 		"armed":     true,
 		"delay_sec": int(delay.Seconds()),
 		"message":   "已关闭 swap 并完成 sync 落盘，路由器将在 3 秒后执行原生安全关机 (halt)，请等待 20–30 秒停稳后再拔电源。",
+	})
+}
+
+func parseMemInfoMB(content string) (memTotalMB, memAvailMB, swapTotalMB, swapUsedMB float64) {
+	var swapFreeKB float64
+	var swapTotalKB float64
+	for _, raw := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(raw)
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		v, err := strconv.ParseFloat(fields[1], 64)
+		if err != nil {
+			continue
+		}
+		switch fields[0] {
+		case "MemTotal:":
+			memTotalMB = round1(v / 1024.0)
+		case "MemAvailable:":
+			memAvailMB = round1(v / 1024.0)
+		case "SwapTotal:":
+			swapTotalKB = v
+		case "SwapFree:":
+			swapFreeKB = v
+		}
+	}
+	swapTotalMB = round1(swapTotalKB / 1024.0)
+	usedKB := swapTotalKB - swapFreeKB
+	if usedKB < 0 {
+		usedKB = 0
+	}
+	swapUsedMB = round1(usedKB / 1024.0)
+	return memTotalMB, memAvailMB, swapTotalMB, swapUsedMB
+}
+
+func handleSysInfo(w http.ResponseWriter, r *http.Request, tokenFile string) {
+	if applyCORS(w, r) {
+		return
+	}
+	if !verifyAuth(w, r, tokenFile) {
+		return
+	}
+	now := time.Now().In(resolveLocalLocation("/etc/TZ"))
+	upSec, _ := readSystemUptimeSec()
+	var memTotalMB, memAvailMB, swapTotalMB, swapUsedMB float64
+	if mb, err := os.ReadFile("/proc/meminfo"); err == nil {
+		memTotalMB, memAvailMB, swapTotalMB, swapUsedMB = parseMemInfoMB(string(mb))
+	}
+	var mount usbMountInfo
+	if mb, err := os.ReadFile("/proc/mounts"); err == nil {
+		mount = parseProcMountsUSB(string(mb))
+	}
+	if mount.MountPoint != "" {
+		if tot, used, pct, ok := readFSUsage(mount.MountPoint); ok {
+			mount.TotalGB, mount.UsedGB, mount.UsedPct = tot, used, pct
+		}
+	}
+	_ = discoverUSBDevice(&mount)
+	mihomoPID, _, _ := detectLiveMihomoProcess()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":            true,
+		"version":       runtimeVersion(),
+		"local_time":    now.Format("2006-01-02 15:04:05"),
+		"ntp_synced":    now.Year() >= 2024,
+		"uptime_sec":    round1(upSec),
+		"cpu_temp_c":    readRouterCPUTempC(""),
+		"mem_total_mb":  memTotalMB,
+		"mem_avail_mb":  memAvailMB,
+		"swap_total_mb": swapTotalMB,
+		"swap_used_mb":  swapUsedMB,
+		"usb": map[string]any{
+			"block_dev":       mount.BlockDev,
+			"mount_point":     mount.MountPoint,
+			"vendor":          mount.Vendor,
+			"model":           mount.Model,
+			"read_only":       mount.ReadOnly,
+			"usb2jffs_active": mount.USB2JFFSActive,
+			"speed_mbps":      mount.USBLinkSpeedMbps,
+			"queue_depth":     mount.USBQueueDepth,
+			"total_gb":        mount.TotalGB,
+			"used_gb":         mount.UsedGB,
+			"used_pct":        mount.UsedPct,
+		},
+		"services": map[string]any{
+			"rulehub":   true,
+			"mihomo":    mihomoPID > 0,
+			"tailscale": isTailscaleInterfaceUp(),
+		},
+		"endpoints": []string{
+			"/healthz",
+			"/api/sys_info",
+			"/api/usb_health",
+			"/api/router_halt",
+			"/api/local_rules",
+			"/api/update_sub",
+			"/mc/*",
+			"/cgi-bin/api.sh",
+		},
 	})
 }

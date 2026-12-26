@@ -1022,6 +1022,9 @@ func main() {
 	mux.HandleFunc("/api/router_halt", func(w http.ResponseWriter, r *http.Request) {
 		handleRouterHalt(w, r, *tokenFile)
 	})
+	mux.HandleFunc("/api/sys_info", func(w http.ResponseWriter, r *http.Request) {
+		handleSysInfo(w, r, *tokenFile)
+	})
 	mux.HandleFunc("/cgi-bin/api.sh", func(w http.ResponseWriter, r *http.Request) {
 		runCGI(w, r, *api, *tokenFile)
 	})

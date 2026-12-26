@@ -418,3 +418,40 @@ func TestHandleRouterHaltGuardsAndMockExec(t *testing.T) {
 		t.Fatalf("timed out waiting for mocked halt execution")
 	}
 }
+
+func TestParseMemInfoMBAndHandleSysInfo(t *testing.T) {
+	sample := "MemTotal:        1018788 kB\nMemAvailable:     303324 kB\nSwapTotal:       1048572 kB\nSwapFree:        1040380 kB\n"
+	mt, ma, st, su := parseMemInfoMB(sample)
+	if mt != 994.9 || ma != 296.2 || st != 1024.0 || su != 8.0 {
+		t.Fatalf("unexpected meminfo parse: mt=%.1f ma=%.1f st=%.1f su=%.1f", mt, ma, st, su)
+	}
+
+	tmp := t.TempDir()
+	tokFile := filepath.Join(tmp, "token")
+	_ = os.WriteFile(tokFile, []byte("sysinfo-token\n"), 0o600)
+
+	// Unauthorized -> 403
+	r1 := httptest.NewRecorder()
+	handleSysInfo(r1, httptest.NewRequest(http.MethodGet, "/api/sys_info", nil), tokFile)
+	if r1.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", r1.Code)
+	}
+
+	// Authorized -> 200 with endpoints, services, usb and ntp_synced
+	req := httptest.NewRequest(http.MethodGet, "/api/sys_info", nil)
+	req.Header.Set("X-RuleHub-Key", "sysinfo-token")
+	r2 := httptest.NewRecorder()
+	handleSysInfo(r2, req, tokFile)
+	if r2.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", r2.Code, r2.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(r2.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("json unmarshal: %v", err)
+	}
+	for _, key := range []string{"ok", "version", "ntp_synced", "usb", "services", "endpoints"} {
+		if _, ok := payload[key]; !ok {
+			t.Fatalf("missing key %q in /api/sys_info response: %+v", key, payload)
+		}
+	}
+}
