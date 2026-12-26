@@ -699,6 +699,15 @@ class TestBuildAndSwitchHelpers(unittest.TestCase):
         )
         self.assertEqual((s_off, m_off), ([], []))
 
+    def test_render_all_validate_rendered_yaml_blocks_profile_dups_and_secrets(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import render_all  # noqa: E402
+
+        self.assertEqual(render_all.validate_rendered_yaml("ok.yaml", "port: 7890\nmode: rule\n", ["SUPER_SECRET_123"]), [])
+        self.assertTrue(any("profile:" in e for e in render_all.validate_rendered_yaml("bad.yaml", "profile:\n  store-fake-ip: false\n")))
+        self.assertTrue(any("duplicate" in e for e in render_all.validate_rendered_yaml("dup.yaml", "port: 7890\nport: 7891\n")))
+        self.assertTrue(any("secret" in e for e in render_all.validate_rendered_yaml("leak.yaml", "url: SUPER_SECRET_123\n", ["SUPER_SECRET_123"])))
+
     def test_switch_base_url_transform_line(self) -> None:
         line = "RULE-SET,https://raw.githubusercontent.com/halfteas/RULE/main/dist/surge/Wise.list,Wise,update-interval=86400"
 

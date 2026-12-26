@@ -17,7 +17,10 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import re
 import sys
+
+TOP_KEY_RE = re.compile(r"^([A-Za-z0-9_-]+)\s*:")
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKSPACE = ROOT.parent
@@ -395,6 +398,51 @@ def render_mihomo_template(spec: dict, manifest: dict) -> str:
     return "\n".join(out_lines)
 
 
+def _secret_probes(secrets: dict) -> list[str]:
+    probes: list[str] = []
+    for k in ("surge_airport_url", "clash_airport_url", "surge_mitm_passphrase", "bark_url"):
+        val = secrets.get(k)
+        if isinstance(val, str) and len(val) >= 8:
+            probes.append(val)
+    bark = secrets.get("bark_url")
+    if isinstance(bark, str) and "/" in bark:
+        key_seg = bark.rstrip("/").rsplit("/", 1)[-1]
+        if len(key_seg) >= 12:
+            probes.append(key_seg)
+    ca = secrets.get("surge_mitm_ca_p12")
+    if isinstance(ca, str) and len(ca) > 24:
+        probes.append(ca[:24])
+    doh = secrets.get("surge_encrypted_dns")
+    if isinstance(doh, str):
+        first = doh.split(",")[0].strip()
+        if len(first) > 20:
+            probes.append(first)
+    return probes
+
+
+def validate_rendered_yaml(label: str, text: str, secret_probes: list[str] | None = None) -> list[str]:
+    errors: list[str] = []
+    seen: dict[str, int] = {}
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if not line or line[0].isspace() or line.lstrip().startswith("#"):
+            continue
+        m = TOP_KEY_RE.match(line)
+        if not m:
+            continue
+        key = m.group(1)
+        if key == "profile":
+            errors.append(f"{label}:{lineno} forbidden top-level key 'profile:'")
+        if key in seen:
+            errors.append(f"{label}:{lineno} duplicate top-level key '{key}:' (first at line {seen[key]})")
+        else:
+            seen[key] = lineno
+    for probe in secret_probes or ():
+        if probe and probe in text:
+            errors.append(f"{label} contains secret value (redacted)")
+            break
+    return errors
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Render Surge & Mihomo configs from single source")
     parser.add_argument("--surge-source", choices=["github", "jsdelivr", "router", "local"], default="github")
@@ -404,17 +452,33 @@ def main() -> int:
     spec = json.loads(SPEC_PATH.read_text(encoding="utf-8"))
     manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
 
+    secrets: dict | None = None
+    if SECRETS_PATH.is_file():
+        secrets = json.loads(SECRETS_PATH.read_text(encoding="utf-8"))
+    probes = _secret_probes(secrets) if secrets else []
+
+    tpl_text = render_mihomo_template(spec, manifest)
+    tpl_errs = validate_rendered_yaml("router_template.yaml", tpl_text, probes)
+    if tpl_errs:
+        print("[RENDER GATE BLOCKED]", *tpl_errs, sep="\n  - ", file=sys.stderr)
+        return 1
+
     tpl_out = ROOT / "dist" / "mihomo" / "router_template.yaml"
-    write_lf(tpl_out, render_mihomo_template(spec, manifest))
+    write_lf(tpl_out, tpl_text)
     if args.template_only:
         print(f"Rendered public template: {tpl_out}")
         return 0
 
-    if not SECRETS_PATH.is_file():
+    if secrets is None:
         print(f"Missing {SECRETS_PATH}. Copy secrets.example.json -> secrets.local.json first.", file=sys.stderr)
         return 1
 
-    secrets = json.loads(SECRETS_PATH.read_text(encoding="utf-8"))
+    rh_gh_text = render_mihomo_yaml(spec, manifest, secrets, "github")
+    rh_local_text = render_mihomo_yaml(spec, manifest, secrets, "local_mirror")
+    rh_errs = validate_rendered_yaml("RHGitHub.yaml", rh_gh_text) + validate_rendered_yaml("RHLocal.yaml", rh_local_text)
+    if rh_errs:
+        print("[RENDER GATE BLOCKED]", *rh_errs, sep="\n  - ", file=sys.stderr)
+        return 1
 
     for dev in ("iPhone", "iPad", "Mac"):
         write_lf(SURGE_OUT / f"{dev}.conf", render_surge_device(dev, spec, secrets))
@@ -423,8 +487,8 @@ def main() -> int:
     write_lf(SURGE_OUT / "Groups.dconf", render_surge_groups(spec))
     write_lf(SURGE_OUT / "Rules.dconf", render_surge_rules(spec, secrets, args.surge_source))
 
-    write_lf(ROUTER_OUT / "RHGitHub.yaml", render_mihomo_yaml(spec, manifest, secrets, "github"))
-    write_lf(ROUTER_OUT / "RHLocal.yaml", render_mihomo_yaml(spec, manifest, secrets, "local_mirror"))
+    write_lf(ROUTER_OUT / "RHGitHub.yaml", rh_gh_text)
+    write_lf(ROUTER_OUT / "RHLocal.yaml", rh_local_text)
 
     print(f"Rendered 7 Surge files (source={args.surge_source}) + 2 Router YAMLs + public router_template.yaml from single source!")
     return 0
