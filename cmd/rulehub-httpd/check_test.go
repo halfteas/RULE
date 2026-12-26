@@ -461,3 +461,119 @@ func TestProbeMihomoRouteHit(t *testing.T) {
 		t.Fatalf("validateRouteHit failed: %v", err)
 	}
 }
+
+func TestRecordExitIPObservationAndChurn(t *testing.T) {
+	now := time.Date(2026, 12, 26, 8, 0, 0, 0, time.UTC)
+	h := &exitIPHistory{Groups: map[string]*exitIPGroupState{}}
+
+	changed, prev, ch7d, dirty := recordExitIPObservation(h, "OpenAI", "1.1.1.1", "JP", now)
+	if changed || prev != "" || ch7d != 0 || !dirty {
+		t.Fatalf("baseline got (%v, %q, %d, %v), want (false, \"\", 0, true)", changed, prev, ch7d, dirty)
+	}
+
+	changed, prev, ch7d, dirty = recordExitIPObservation(h, "OpenAI", "1.1.1.1", "JP", now.Add(time.Hour))
+	if changed || prev != "" || ch7d != 0 || dirty {
+		t.Fatalf("same IP got (%v, %q, %d, %v), want (false, \"\", 0, false)", changed, prev, ch7d, dirty)
+	}
+
+	// Seed one expired change older than 7 days to verify pruning.
+	h.Groups["OpenAI"].Changes = append([]exitIPChange{{
+		From: "0.0.0.1",
+		To:   "1.1.1.1",
+		At:   now.Add(-8 * 24 * time.Hour).Format(time.RFC3339),
+	}}, h.Groups["OpenAI"].Changes...)
+
+	ips := []string{"2.2.2.2", "3.3.3.3", "4.4.4.4"}
+	for i, ip := range ips {
+		changed, _, ch7d, dirty = recordExitIPObservation(h, "OpenAI", ip, "JP", now.Add(time.Duration(i+2)*time.Hour))
+		if !changed || !dirty {
+			t.Fatalf("step %d expected changed+dirty, got (%v, %v)", i, changed, dirty)
+		}
+		if ch7d != i+1 {
+			t.Fatalf("step %d ch7d = %d, want %d", i, ch7d, i+1)
+		}
+	}
+	if ch7d < exitIPChurnWarnThreshold {
+		t.Fatalf("expected ch7d >= %d, got %d", exitIPChurnWarnThreshold, ch7d)
+	}
+}
+
+func TestEvaluatePurityResponse(t *testing.T) {
+	clean := []struct {
+		kind   string
+		status int
+		url    string
+	}{
+		{"openai", http.StatusUnauthorized, "https://api.openai.com/v1/models"},
+		{"anthropic", http.StatusMethodNotAllowed, "https://api.anthropic.com/v1/messages"},
+		{"okx", http.StatusOK, "https://www.okx.com/api/v5/public/time"},
+		{"google", http.StatusOK, "https://www.google.com/search?q=test"},
+	}
+	for _, tc := range clean {
+		st, warn := evaluatePurityResponse(tc.kind, tc.status, "", tc.url, "")
+		if !strings.HasPrefix(st, "OK") || warn != "" {
+			t.Errorf("clean %s(%d) got (%q, %q), want OK and empty warn", tc.kind, tc.status, st, warn)
+		}
+	}
+
+	dirty := []struct {
+		kind   string
+		status int
+		cfMit  string
+		url    string
+		body   string
+	}{
+		{"openai", http.StatusForbidden, "challenge", "https://api.openai.com/v1/models", ""},
+		{"openai", http.StatusForbidden, "", "https://api.openai.com/v1/models", `{"error":"unsupported_country_region_territory"}`},
+		{"anthropic", http.StatusForbidden, "", "https://api.anthropic.com/v1/messages", ""},
+		{"okx", http.StatusTooManyRequests, "", "https://www.okx.com/api/v5/public/time", ""},
+		{"google", http.StatusOK, "", "https://www.google.com/sorry/index?continue=x", ""},
+		{"google", http.StatusTooManyRequests, "", "https://www.google.com/search?q=test", ""},
+	}
+	for _, tc := range dirty {
+		_, warn := evaluatePurityResponse(tc.kind, tc.status, tc.cfMit, tc.url, tc.body)
+		if warn == "" {
+			t.Errorf("dirty %s(%d, cf=%q, url=%q) expected non-empty warn", tc.kind, tc.status, tc.cfMit, tc.url)
+		}
+	}
+}
+
+func TestProbeIPIntelAndHistoryPersistence(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"success","countryCode":"JP","isp":"Example ISP","org":"","as":"AS64500 Example ISP","hosting":false,"proxy":true,"query":"198.51.100.10"}`))
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 12, 26, 8, 0, 0, 0, time.UTC)
+	intel, err := probeIPIntel(srv.Client(), srv.URL, "198.51.100.10", now)
+	if err != nil {
+		t.Fatalf("probeIPIntel failed: %v", err)
+	}
+	if intel.ASN != "AS64500 Example ISP" || !intel.Proxy {
+		t.Fatalf("unexpected intel: %+v", intel)
+	}
+
+	dir := t.TempDir()
+	h := &exitIPHistory{
+		Groups: map[string]*exitIPGroupState{
+			"OpenAI": {CurrentIP: "198.51.100.10", CurrentLoc: "JP", Intel: intel},
+		},
+	}
+	if err := saveExitIPHistory(dir, h); err != nil {
+		t.Fatalf("saveExitIPHistory failed: %v", err)
+	}
+	loaded, existed := loadExitIPHistory(dir)
+	if !existed || loaded.Groups["OpenAI"] == nil || loaded.Groups["OpenAI"].Intel == nil {
+		t.Fatalf("loadExitIPHistory failed: existed=%v groups=%+v", existed, loaded.Groups)
+	}
+	if shouldRefreshIPIntel(loaded.Groups["OpenAI"], false, now.Add(24*time.Hour)) {
+		t.Fatal("expected fresh intel not to refresh within TTL")
+	}
+	if !shouldRefreshIPIntel(loaded.Groups["OpenAI"], true, now.Add(time.Hour)) {
+		t.Fatal("expected changed IP to refresh intel")
+	}
+	if !shouldRefreshIPIntel(loaded.Groups["OpenAI"], false, now.Add(8*24*time.Hour)) {
+		t.Fatal("expected expired intel to refresh after TTL")
+	}
+}

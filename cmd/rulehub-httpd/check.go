@@ -24,11 +24,16 @@ import (
 )
 
 const (
-	barkMaxStaleHours = 28.0
-	barkLowRemainGB   = 10.0
-	barkLowRemainPct  = 0.10
-	barkLowExpireDays = 5
-	minHealthyNodes   = 10
+	barkMaxStaleHours        = 28.0
+	barkLowRemainGB          = 10.0
+	barkLowRemainPct         = 0.10
+	barkLowExpireDays        = 5
+	minHealthyNodes          = 10
+	exitIPHistoryWindow      = 7 * 24 * time.Hour
+	exitIPChurnWarnThreshold = 3
+	exitIPHistoryMaxChanges  = 20
+	exitIPIntelTTL           = 7 * 24 * time.Hour
+	defaultIPIntelBaseURL    = "http://ip-api.com"
 )
 
 var dirtyNodeRE = regexp.MustCompile(`(?i)(Premium|\d+\s*GB?\b|Expire|Traffic|剩余|到期|套餐|重置|Russia|俄罗斯|俄羅斯|Turkey|土耳其|🇷🇺|🇹🇷)`)
@@ -83,9 +88,38 @@ type checkConfig struct {
 	notify          bool
 	syncError       string
 	retryDelay      time.Duration
-	activeYAML      string
-	startupYAML     string
-	headYAML        string
+	activeYAML       string
+	startupYAML      string
+	headYAML         string
+	ipIntelBaseURL   string
+	skipPurityChecks bool
+}
+
+type exitIPChange struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	At   string `json:"at"`
+}
+
+type exitIPIntel struct {
+	ASN       string `json:"asn,omitempty"`
+	ISP       string `json:"isp,omitempty"`
+	Org       string `json:"org,omitempty"`
+	Hosting   bool   `json:"hosting,omitempty"`
+	Proxy     bool   `json:"proxy,omitempty"`
+	CheckedAt string `json:"checked_at,omitempty"`
+}
+
+type exitIPGroupState struct {
+	CurrentIP  string         `json:"current_ip"`
+	CurrentLoc string         `json:"current_loc,omitempty"`
+	UpdatedAt  string         `json:"updated_at,omitempty"`
+	Intel      *exitIPIntel   `json:"intel,omitempty"`
+	Changes    []exitIPChange `json:"changes,omitempty"`
+}
+
+type exitIPHistory struct {
+	Groups map[string]*exitIPGroupState `json:"groups"`
 }
 
 type statusRuleEntry struct {
@@ -130,6 +164,9 @@ type checkReport struct {
 	BuiltAt      string            `json:"built_at,omitempty"`
 	RegionDelays map[string]int    `json:"region_delays,omitempty"`
 	ExitLocs     map[string]string `json:"exit_locs,omitempty"`
+	ExitIPs      map[string]string `json:"exit_ips,omitempty"`
+	ExitChurn7d  map[string]int    `json:"exit_churn_7d,omitempty"`
+	IPPurity     map[string]string `json:"ip_purity,omitempty"`
 	RouteHits    map[string]string `json:"route_hits,omitempty"`
 	RemainGB     float64           `json:"remain_gb,omitempty"`
 	ExpireDays   *int              `json:"expire_days,omitempty"`
@@ -515,6 +552,223 @@ func probeTraceLoc(client *http.Client, targetURL string) (string, string, error
 	return loc, ip, nil
 }
 
+func exitIPHistoryPath(storageDir string) string {
+	return filepath.Join(storageDir, "exit_ip_history.json")
+}
+
+func loadExitIPHistory(storageDir string) (*exitIPHistory, bool) {
+	h := &exitIPHistory{Groups: map[string]*exitIPGroupState{}}
+	if strings.TrimSpace(storageDir) == "" {
+		return h, false
+	}
+	data, err := os.ReadFile(exitIPHistoryPath(storageDir))
+	if err != nil {
+		return h, false
+	}
+	var parsed exitIPHistory
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return h, true
+	}
+	if parsed.Groups == nil {
+		parsed.Groups = map[string]*exitIPGroupState{}
+	}
+	return &parsed, true
+}
+
+func saveExitIPHistory(storageDir string, h *exitIPHistory) error {
+	if strings.TrimSpace(storageDir) == "" || h == nil {
+		return nil
+	}
+	if err := os.MkdirAll(storageDir, 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(h, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWriteBytes(exitIPHistoryPath(storageDir), append(data, '\n'))
+}
+
+func recordExitIPObservation(h *exitIPHistory, group, ip, loc string, now time.Time) (changed bool, prevIP string, changes7d int, stateDirty bool) {
+	if h.Groups == nil {
+		h.Groups = map[string]*exitIPGroupState{}
+	}
+	st, ok := h.Groups[group]
+	if !ok || st == nil {
+		st = &exitIPGroupState{}
+		h.Groups[group] = st
+	}
+	cutoff := now.Add(-exitIPHistoryWindow)
+	if len(st.Changes) > 0 {
+		kept := make([]exitIPChange, 0, len(st.Changes))
+		for _, ch := range st.Changes {
+			t, err := time.Parse(time.RFC3339, ch.At)
+			if err != nil || !t.Before(cutoff) {
+				kept = append(kept, ch)
+			} else {
+				stateDirty = true
+			}
+		}
+		st.Changes = kept
+	}
+	if st.CurrentIP != "" && ip != "" && st.CurrentIP != ip {
+		prevIP = st.CurrentIP
+		st.Changes = append(st.Changes, exitIPChange{
+			From: prevIP,
+			To:   ip,
+			At:   now.Format(time.RFC3339),
+		})
+		if len(st.Changes) > exitIPHistoryMaxChanges {
+			st.Changes = st.Changes[len(st.Changes)-exitIPHistoryMaxChanges:]
+		}
+		st.CurrentIP = ip
+		st.CurrentLoc = loc
+		st.UpdatedAt = now.Format(time.RFC3339)
+		changed = true
+		stateDirty = true
+	} else {
+		if st.CurrentIP == "" && ip != "" {
+			st.CurrentIP = ip
+			st.UpdatedAt = now.Format(time.RFC3339)
+			stateDirty = true
+		}
+		if loc != "" && st.CurrentLoc != loc {
+			st.CurrentLoc = loc
+			st.UpdatedAt = now.Format(time.RFC3339)
+			stateDirty = true
+		}
+	}
+	changes7d = len(st.Changes)
+	return changed, prevIP, changes7d, stateDirty
+}
+
+func shouldRefreshIPIntel(st *exitIPGroupState, changed bool, now time.Time) bool {
+	if st == nil {
+		return false
+	}
+	if changed || st.Intel == nil || strings.TrimSpace(st.Intel.CheckedAt) == "" {
+		return true
+	}
+	t, err := time.Parse(time.RFC3339, st.Intel.CheckedAt)
+	if err != nil {
+		return true
+	}
+	return now.Sub(t) > exitIPIntelTTL
+}
+
+func probeIPIntel(client *http.Client, baseURL, ip string, now time.Time) (*exitIPIntel, error) {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		base = defaultIPIntelBaseURL
+	}
+	target := fmt.Sprintf("%s/json/%s?fields=status,countryCode,isp,org,as,hosting,proxy,query", base, url.PathEscape(ip))
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "curl/8.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("ip-api HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Status  string `json:"status"`
+		ISP     string `json:"isp"`
+		Org     string `json:"org"`
+		AS      string `json:"as"`
+		Hosting bool   `json:"hosting"`
+		Proxy   bool   `json:"proxy"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&payload); err != nil {
+		return nil, err
+	}
+	if payload.Status != "success" {
+		return nil, fmt.Errorf("ip-api status=%q", payload.Status)
+	}
+	return &exitIPIntel{
+		ASN:       strings.TrimSpace(payload.AS),
+		ISP:       strings.TrimSpace(payload.ISP),
+		Org:       strings.TrimSpace(payload.Org),
+		Hosting:   payload.Hosting,
+		Proxy:     payload.Proxy,
+		CheckedAt: now.Format(time.RFC3339),
+	}, nil
+}
+
+func evaluatePurityResponse(kind string, status int, cfMitigated, finalURL, bodySnippet string) (string, string) {
+	if strings.Contains(strings.ToLower(cfMitigated), "challenge") {
+		return fmt.Sprintf("WARN: cf-challenge (HTTP %d)", status), fmt.Sprintf("触发 Cloudflare 人机盾 (HTTP %d)", status)
+	}
+	lowerBody := strings.ToLower(bodySnippet)
+	lowerURL := strings.ToLower(finalURL)
+	switch kind {
+	case "openai":
+		if status == http.StatusUnauthorized || (status >= 200 && status < 300) {
+			return fmt.Sprintf("OK (%d)", status), ""
+		}
+		if status == http.StatusForbidden || status == http.StatusTooManyRequests || strings.Contains(lowerBody, "unsupported_country_region_territory") {
+			return fmt.Sprintf("WARN: HTTP %d", status), fmt.Sprintf("OpenAI 返回风控/地区受限 (HTTP %d)", status)
+		}
+		return fmt.Sprintf("HTTP %d", status), ""
+	case "anthropic":
+		if status == http.StatusMethodNotAllowed || status == http.StatusBadRequest || status == http.StatusUnauthorized || (status >= 200 && status < 300) {
+			return fmt.Sprintf("OK (%d)", status), ""
+		}
+		if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+			return fmt.Sprintf("WARN: HTTP %d", status), fmt.Sprintf("Anthropic 返回风控拦截 (HTTP %d)", status)
+		}
+		return fmt.Sprintf("HTTP %d", status), ""
+	case "okx":
+		if status >= 200 && status < 300 {
+			return fmt.Sprintf("OK (%d)", status), ""
+		}
+		if status == http.StatusForbidden || status == http.StatusTooManyRequests {
+			return fmt.Sprintf("WARN: HTTP %d", status), fmt.Sprintf("OKX 返回风控拦截 (HTTP %d)", status)
+		}
+		return fmt.Sprintf("HTTP %d", status), ""
+	case "google":
+		if status == http.StatusTooManyRequests || strings.Contains(lowerURL, "/sorry/") {
+			return "WARN: google-sorry/429", "触发 Google 人机验证 (/sorry/ 或 429)"
+		}
+		if status == http.StatusForbidden {
+			return fmt.Sprintf("WARN: HTTP %d", status), fmt.Sprintf("Google 返回拦截 (HTTP %d)", status)
+		}
+		if status >= 200 && status < 400 {
+			return fmt.Sprintf("OK (%d)", status), ""
+		}
+		return fmt.Sprintf("HTTP %d", status), ""
+	default:
+		return fmt.Sprintf("HTTP %d", status), ""
+	}
+}
+
+func probeEndpointPurity(client *http.Client, kind, targetURL string) (string, string, error) {
+	req, err := http.NewRequest(http.MethodGet, targetURL, nil)
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	finalURL := ""
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
+	}
+	if loc := resp.Header.Get("Location"); loc != "" && !strings.Contains(strings.ToLower(finalURL), "/sorry/") {
+		finalURL = loc
+	}
+	stTxt, warnReason := evaluatePurityResponse(kind, resp.StatusCode, resp.Header.Get("cf-mitigated"), finalURL, string(body))
+	return stTxt, warnReason, nil
+}
+
 func validateRouteHit(group, wantRegion, rule, payload string, chains []string) error {
 	if strings.EqualFold(rule, "Match") {
 		return fmt.Errorf("落入 Final/Match (rule=%s)", rule)
@@ -694,6 +948,9 @@ func runHealthCheck(cfg checkConfig) checkReport {
 		CheckedAt:    now.Format("2006-01-02 15:04:05"),
 		RegionDelays: map[string]int{},
 		ExitLocs:     map[string]string{},
+		ExitIPs:      map[string]string{},
+		ExitChurn7d:  map[string]int{},
+		IPPurity:     map[string]string{},
 		RouteHits:    map[string]string{},
 	}
 	var fails, warns []string
@@ -887,6 +1144,14 @@ func runHealthCheck(cfg checkConfig) checkReport {
 				{"Anthropic", "https://claude.ai/cdn-cgi/trace"},
 				{"Perplexity", "https://www.perplexity.ai/cdn-cgi/trace"},
 			}
+			hist, histExisted := loadExitIPHistory(cfg.storageDir)
+			histDirty := false
+			intelBase := strings.TrimRight(strings.TrimSpace(cfg.ipIntelBaseURL), "/")
+			if intelBase == "" {
+				intelBase = defaultIPIntelBaseURL
+			}
+			intelCache := map[string]*exitIPIntel{}
+			intelFailed := map[string]bool{}
 			for _, tc := range traceChecks {
 				want := liveSel[tc.group]
 				if len(want) != 2 {
@@ -908,6 +1173,67 @@ func runHealthCheck(cfg checkConfig) checkReport {
 				rep.ExitLocs[tc.group] = gotLoc
 				if !strings.EqualFold(gotLoc, want) {
 					fails = append(fails, fmt.Sprintf("%s 出口国家漂移! 预期=%s 实测=%s (IP=%s)", tc.group, want, gotLoc, gotIP))
+				}
+				changed, _, ch7d, sd := recordExitIPObservation(hist, tc.group, gotIP, gotLoc, now)
+				if sd {
+					histDirty = true
+				}
+				rep.ExitChurn7d[tc.group] = ch7d
+				if ch7d >= exitIPChurnWarnThreshold {
+					warns = append(warns, fmt.Sprintf("%s 出口 IP 近 7 天高频变动 (%d次, 当前=%s)", tc.group, ch7d, gotIP))
+				}
+				st := hist.Groups[tc.group]
+				if gotIP != "" && st != nil && shouldRefreshIPIntel(st, changed, now) {
+					if intel, ok := intelCache[gotIP]; ok {
+						st.Intel = intel
+						histDirty = true
+					} else if !intelFailed[gotIP] {
+						if intel, ierr := probeIPIntel(pxClient, intelBase, gotIP, now); ierr == nil && intel != nil {
+							intelCache[gotIP] = intel
+							st.Intel = intel
+							histDirty = true
+						} else {
+							intelFailed[gotIP] = true
+						}
+					}
+				}
+				if gotIP != "" {
+					if st != nil && st.Intel != nil && st.Intel.ASN != "" {
+						rep.ExitIPs[tc.group] = fmt.Sprintf("%s (%s)", gotIP, st.Intel.ASN)
+					} else {
+						rep.ExitIPs[tc.group] = gotIP
+					}
+				}
+			}
+			if cfg.storageDir != "" && len(hist.Groups) > 0 && (histDirty || !histExisted) {
+				_ = saveExitIPHistory(cfg.storageDir, hist)
+			}
+
+			if !cfg.skipPurityChecks {
+				purityClient := makeHTTPClient(cfg.proxyURL, 8*time.Second)
+				purityChecks := []struct {
+					group string
+					kind  string
+					url   string
+				}{
+					{"OpenAI", "openai", "https://api.openai.com/v1/models"},
+					{"Anthropic", "anthropic", "https://api.anthropic.com/v1/messages"},
+					{"OKX", "okx", "https://www.okx.com/api/v5/public/time"},
+					{"Google", "google", "https://www.google.com/search?q=test"},
+				}
+				for _, pc := range purityChecks {
+					if pc.group != "Google" && len(liveSel[pc.group]) != 2 {
+						continue
+					}
+					stTxt, warnReason, err := probeEndpointPurity(purityClient, pc.kind, pc.url)
+					if err != nil {
+						rep.IPPurity[pc.group] = "TIMEOUT"
+						continue
+					}
+					rep.IPPurity[pc.group] = stTxt
+					if warnReason != "" {
+						warns = append(warns, fmt.Sprintf("%s 出口 IP 疑似风控异常: %s", pc.group, warnReason))
+					}
 				}
 			}
 
@@ -1025,7 +1351,33 @@ func runHealthCheck(cfg checkConfig) checkReport {
 						locInfo = "\n出口校验: " + strings.Join(lp, ", ")
 					}
 				}
-				hbBody := fmt.Sprintf("本周同步与分流体检全正常 ✅\n规则源与策略组校验通过%s%s", locInfo, subInfo)
+				routeInfo := ""
+				if len(rep.RouteHits) > 0 {
+					routeInfo = fmt.Sprintf("\n分流命中: %d/%d 正常", len(rep.RouteHits), len(routeChecks))
+				}
+				churnInfo := ""
+				if len(rep.ExitChurn7d) > 0 {
+					var cp []string
+					for _, k := range []string{"X", "OpenAI", "OKX", "Anthropic", "Perplexity"} {
+						if v, ok := rep.ExitChurn7d[k]; ok {
+							cp = append(cp, fmt.Sprintf("%s=%d", k, v))
+						}
+					}
+					if len(cp) > 0 {
+						churnInfo = "\nIP 7天变动: " + strings.Join(cp, ", ")
+					}
+				}
+				purityInfo := ""
+				if len(rep.IPPurity) > 0 {
+					okCnt := 0
+					for _, v := range rep.IPPurity {
+						if strings.HasPrefix(v, "OK") {
+							okCnt++
+						}
+					}
+					purityInfo = fmt.Sprintf("\nIP 纯净度: %d/%d OK", okCnt, len(rep.IPPurity))
+				}
+				hbBody := fmt.Sprintf("本周同步与分流体检全正常 ✅\n规则源与策略组校验通过%s%s%s%s%s", locInfo, routeInfo, churnInfo, purityInfo, subInfo)
 				if err := sendBark(cfg.barkURL, "✅ RuleHub 周报：一切正常", hbBody, "passive", cfg.proxyURL); err != nil {
 					rep.NotifyError = err.Error()
 				} else {
